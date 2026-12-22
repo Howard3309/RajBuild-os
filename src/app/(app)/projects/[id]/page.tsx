@@ -1,0 +1,124 @@
+import { notFound } from "next/navigation";
+import { requireSession } from "@/lib/session";
+import { can } from "@/lib/permissions";
+import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { listProjects } from "@/lib/projects";
+import { formatINRCompact } from "@/lib/money";
+import { DEMO_PROJECTS } from "@/lib/demo-data";
+import { DemoNotice, EmptyState, PageHeader, Panel, Pill, StatusPill } from "@/components/ui";
+import { ProjectEditForm } from "../ProjectEditForm";
+import { DocumentForm, MilestoneForm, MilestoneStatusForm, TeamAssignmentForm } from "../ModuleForms";
+
+export default async function ProjectDetailPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const s = await requireSession();
+  if (!can(s.grants, "projects.view", id)) notFound();
+  const projects = await listProjects(s);
+  const project = projects.find((p) => p.id === id);
+  if (!project) notFound();
+
+  const canManage = can(s.grants, "projects.manage", id);
+  const canManageTeam = can(s.grants, "members.manage");
+  const canManageDocuments = can(s.grants, "documents.manage", id);
+  let milestones: { id: string; name: string; due_date: string | null; status: string }[] = [];
+  let documents: { id: string; title: string; document_type: string; external_url: string | null; storage_path: string | null }[] = [];
+  let activity: { id: number; action: string; summary: string; created_at: string }[] = [];
+  let team: { user_id: string; roles: { key: string } | { key: string }[] | null }[] = [];
+  let members: { id: string; name: string; email: string }[] = [];
+
+  if (s.mode === "live") {
+    const supabase = await createSupabaseServerClient();
+    const [m, d, a, tm, ms] = await Promise.all([
+      supabase.from("project_milestones").select("id, name, due_date, status").eq("project_id", id).eq("company_id", s.company.id).order("sort_order").order("due_date"),
+      supabase.from("project_documents").select("id, title, document_type, external_url, storage_path").eq("project_id", id).eq("company_id", s.company.id).order("created_at", { ascending: false }),
+      supabase.from("project_activity").select("id, action, summary, created_at").eq("project_id", id).eq("company_id", s.company.id).order("created_at", { ascending: false }).limit(50),
+      supabase.from("project_members").select("user_id, roles(key)").eq("project_id", id).eq("company_id", s.company.id),
+      supabase.from("memberships").select("user_id, profiles(full_name, email)").eq("company_id", s.company.id).eq("status", "active"),
+    ]);
+    if (m.error || d.error || a.error || tm.error || ms.error) throw new Error("Project details could not be loaded.");
+    milestones = m.data ?? [];
+    documents = d.data ?? [];
+    activity = a.data ?? [];
+    team = (tm.data ?? []).map((row) => ({
+      user_id: row.user_id,
+      roles: row.roles as { key: string } | { key: string }[] | null,
+    }));
+    members = (ms.data ?? []).map((row) => {
+      const profile = Array.isArray(row.profiles) ? row.profiles[0] : row.profiles;
+      return { id: row.user_id, name: profile?.full_name ?? "", email: profile?.email ?? "" };
+    });
+  }
+
+  const demo = s.mode === "demo" ? DEMO_PROJECTS.find((p) => p.id === id) : null;
+
+  return (
+    <>
+      <PageHeader title={project.name} subtitle={`${project.code} · ${project.location ?? "Location not set"}`} />
+      {s.mode === "demo" && <DemoNotice>This sample project is for design review. Editing and assignment actions are read-only in demo mode.</DemoNotice>}
+      <div className="grid gap-6 lg:grid-cols-3">
+        <Panel className="lg:col-span-2">
+          <h2 className="border-b border-line px-5 py-3 text-base font-semibold text-ink">Overview</h2>
+          <dl className="grid grid-cols-2 gap-px bg-line sm:grid-cols-4">
+            <div className="bg-white px-5 py-4"><dt className="text-xs text-ink-faint">Status</dt><dd className="mt-2"><StatusPill status={project.status} /></dd></div>
+            <div className="bg-white px-5 py-4"><dt className="text-xs text-ink-faint">Progress</dt><dd className="mt-1 text-xl font-bold text-ink">{project.progressPct}%</dd></div>
+            <div className="bg-white px-5 py-4"><dt className="text-xs text-ink-faint">Target end</dt><dd className="mt-1 text-sm font-semibold text-ink">{project.targetEndDate ?? "Not set"}</dd></div>
+            <div className="bg-white px-5 py-4"><dt className="text-xs text-ink-faint">Contract value</dt><dd className="mt-1 text-sm font-semibold text-ink">{project.contractValuePaise === null ? "Not set" : formatINRCompact(project.contractValuePaise)}</dd></div>
+          </dl>
+          {demo && <p className="border-t border-line px-5 py-3 text-xs text-ink-faint">Manager: {demo.manager}. Timeline and financial figures are sample values.</p>}
+        </Panel>
+        {canManage && (
+          <Panel>
+            <h2 className="border-b border-line px-5 py-3 text-base font-semibold text-ink">Edit project</h2>
+            <ProjectEditForm project={project} />
+          </Panel>
+        )}
+      </div>
+
+      <div className="mt-6 grid gap-6 lg:grid-cols-2">
+        <Panel>
+          <h2 className="border-b border-line px-5 py-3 text-base font-semibold text-ink">Milestones</h2>
+          {milestones.length === 0 ? <EmptyState title="No milestones yet">{canManage ? "Add the first milestone below." : "No milestones have been recorded."}</EmptyState> : (
+            <ul className="divide-y divide-line">
+              {milestones.map((m) => <li key={m.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3"><div><p className="font-medium text-ink">{m.name}</p><p className="text-xs text-ink-faint">{m.due_date ? `Due ${m.due_date}` : "No due date"}</p></div>{canManage ? <MilestoneStatusForm projectId={id} milestoneId={m.id} status={m.status} /> : <Pill kind="neutral">{m.status.replace("_", " ")}</Pill>}</li>)}
+            </ul>
+          )}
+          {canManage && <div className="border-t border-line"><MilestoneForm projectId={id} /></div>}
+        </Panel>
+
+        <Panel>
+          <h2 className="border-b border-line px-5 py-3 text-base font-semibold text-ink">Team</h2>
+          {team.length === 0 ? <EmptyState title="No team assignments">{canManageTeam ? "Assign an employee below." : "No employees are assigned to this project."}</EmptyState> : (
+            <ul className="divide-y divide-line">
+              {team.map((m) => {
+                const member = members.find((x) => x.id === m.user_id);
+                const role = Array.isArray(m.roles) ? m.roles[0]?.key : m.roles?.key;
+                return <li key={m.user_id} className="px-5 py-3"><p className="font-medium text-ink">{member?.name || member?.email || m.user_id}</p><p className="text-xs text-ink-faint">{role ?? "Assigned role"}</p></li>;
+              })}
+            </ul>
+          )}
+          {canManageTeam && <div className="border-t border-line"><TeamAssignmentForm projectId={id} members={members} /></div>}
+        </Panel>
+      </div>
+
+      <div className="mt-6 grid gap-6 lg:grid-cols-2">
+        <Panel>
+          <h2 className="border-b border-line px-5 py-3 text-base font-semibold text-ink">Documents</h2>
+          {documents.length === 0 ? <EmptyState title="No document references">{canManageDocuments ? "Add an approved document URL below." : "No documents are linked."}</EmptyState> : (
+            <ul className="divide-y divide-line">
+              {documents.map((d) => <li key={d.id} className="px-5 py-3">{d.external_url?.startsWith("https://") ? <a href={d.external_url} target="_blank" rel="noreferrer" className="font-medium text-navy-700 underline">{d.title}</a> : d.storage_path ? <a download href={`/documents/${d.id}/download`} className="font-medium text-navy-700 underline">{d.title}</a> : <span>{d.title}</span>}<p className="text-xs text-ink-faint">{d.document_type}</p></li>)}
+            </ul>
+          )}
+          {canManageDocuments && <div className="border-t border-line"><DocumentForm projectId={id} /></div>}
+        </Panel>
+        <Panel>
+          <h2 className="border-b border-line px-5 py-3 text-base font-semibold text-ink">Activity history</h2>
+          {activity.length === 0 ? <EmptyState title="No project activity">Important project changes will appear here.</EmptyState> : (
+            <ul className="divide-y divide-line">
+              {activity.map((a) => <li key={a.id} className="px-5 py-3"><p className="text-sm text-ink">{a.summary}</p><time className="text-xs text-ink-faint">{new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" }).format(new Date(a.created_at))}</time></li>)}
+            </ul>
+          )}
+        </Panel>
+      </div>
+    </>
+  );
+}

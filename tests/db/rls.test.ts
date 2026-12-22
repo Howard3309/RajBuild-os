@@ -1,0 +1,294 @@
+import { describe, it, expect, beforeAll } from "vitest";
+import { PGlite } from "@electric-sql/pglite";
+import { readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
+import { PERMISSION_DEFS, ROLE_KEYS, ROLE_TEMPLATES } from "@/lib/permissions";
+
+const migrationsDir = path.resolve(__dirname, "../../supabase/migrations");
+
+// Minimal stand-in for Supabase's auth schema and roles so the real migrations run unmodified.
+const authStub = `
+create role anon nologin; create role authenticated nologin;
+create schema auth;
+create table auth.users (id uuid primary key default gen_random_uuid(), email text, raw_user_meta_data jsonb default '{}');
+create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+create function auth.jwt() returns jsonb language sql stable as $$ select jsonb_build_object('email', current_setting('request.jwt.claim.email', true)) $$;
+grant usage on schema auth to authenticated;
+grant execute on function auth.uid(), auth.jwt() to authenticated;
+`;
+
+const ids = {
+  ownerA: "00000000-0000-0000-0000-0000000000a1",
+  adminA: "00000000-0000-0000-0000-0000000000a2",
+  engA: "00000000-0000-0000-0000-0000000000a3",
+  ownerB: "00000000-0000-0000-0000-0000000000b1",
+  newbie: "00000000-0000-0000-0000-0000000000c1",
+};
+
+let db: PGlite;
+let companyA: string, companyB: string, projA1: string, projA2: string, projB1: string;
+const role: Record<string, string> = {};
+
+async function as(user: string | null, email = "") {
+  await db.exec("reset role");
+  await db.exec(`select set_config('request.jwt.claim.sub', '${user ?? ""}', false), set_config('request.jwt.claim.email', '${email}', false)`);
+  await db.exec("set role authenticated");
+}
+const admin = async () => db.exec("reset role");
+const rows = async <T = Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
+async function fails(sql: string, params: unknown[] = []) {
+  try { await db.query(sql, params); } catch (e) { return String((e as Error).message); }
+  return null;
+}
+
+beforeAll(async () => {
+  db = new PGlite();
+  await db.exec(authStub);
+  for (const f of readdirSync(migrationsDir).filter((n) => n.endsWith(".sql")).sort()) {
+    await db.exec(readFileSync(path.join(migrationsDir, f), "utf8"));
+  }
+  const emails: Record<string, string> = { ownerA: "owner@a.test", adminA: "admin@a.test", engA: "eng@a.test", ownerB: "owner@b.test", newbie: "new@a.test" };
+  for (const [k, id] of Object.entries(ids)) await db.query("insert into auth.users (id, email) values ($1, $2)", [id, emails[k]]);
+  for (const r of await rows<{ id: string; key: string }>("select id, key from roles where company_id is null")) role[r.key] = r.id;
+
+  await as(ids.ownerA, "owner@a.test");
+  companyA = (await rows<{ create_company: string }>("select create_company('Company A') as create_company"))[0].create_company;
+  await as(ids.ownerB, "owner@b.test");
+  companyB = (await rows<{ create_company: string }>("select create_company('Company B') as create_company"))[0].create_company;
+  await as(ids.ownerB, "owner@b.test");
+  projB1 = (await rows<{ id: string }>("insert into projects (company_id, code, name) values ($1, 'B-1', 'B Tower') returning id", [companyB]))[0].id;
+
+  await as(ids.ownerA, "owner@a.test");
+  projA1 = (await rows<{ id: string }>("insert into projects (company_id, code, name) values ($1, 'A-1', 'A Heights') returning id", [companyA]))[0].id;
+  projA2 = (await rows<{ id: string }>("insert into projects (company_id, code, name) values ($1, 'A-2', 'A Orchid') returning id", [companyA]))[0].id;
+  await db.query("insert into memberships (company_id, user_id, role_id) values ($1, $2, $3), ($1, $4, $5)", [companyA, ids.adminA, role.system_administrator, ids.engA, role.project_member]);
+  await db.query("insert into project_members (company_id, project_id, user_id, role_id) values ($1, $2, $3, $4)", [companyA, projA1, ids.engA, role.site_engineer]);
+});
+
+describe("seed parity", () => {
+  it("SQL seed matches src/lib/permissions.ts exactly", async () => {
+    await admin();
+    const perms = await rows<{ key: string; scope: string }>("select key, scope from permissions order by key");
+    expect(perms.map((p) => `${p.key}:${p.scope}`)).toEqual(PERMISSION_DEFS.map((p) => `${p.key}:${p.scope}`).sort());
+    for (const k of ROLE_KEYS) {
+      const got = (await rows<{ permission_key: string }>("select permission_key from role_permissions rp join roles r on r.id = rp.role_id where r.company_id is null and r.key = $1 order by 1", [k])).map((r) => r.permission_key);
+      expect(got, k).toEqual([...ROLE_TEMPLATES[k].permissions].sort());
+    }
+  });
+});
+
+describe("tenant isolation", () => {
+  it("owner A sees only company A data", async () => {
+    await as(ids.ownerA);
+    expect((await rows("select id from companies")).map((r) => (r as { id: string }).id)).toEqual([companyA]);
+    expect((await rows<{ code: string }>("select code from projects order by code")).map((r) => r.code)).toEqual(["A-1", "A-2"]);
+    expect((await rows("select 1 from memberships where company_id = $1", [companyB])).length).toBe(0);
+    expect((await rows("select 1 from audit_logs where company_id = $1", [companyB])).length).toBe(0);
+  });
+  it("owner A cannot create projects or members in company B", async () => {
+    await as(ids.ownerA);
+    expect(await fails("insert into projects (company_id, code, name) values ($1, 'X-1', 'Intruder')", [companyB])).toMatch(/row-level security/);
+    expect(await fails("insert into memberships (company_id, user_id, role_id) values ($1, $2, $3)", [companyB, ids.newbie, role.accountant])).toMatch(/row-level security/);
+  });
+  it("owner A cannot modify or move company B rows", async () => {
+    await as(ids.ownerA);
+    expect((await db.query("update projects set name = 'pwned' where id = $1", [projB1])).affectedRows).toBe(0);
+    expect(await fails("update projects set company_id = $1 where id = $2", [companyB, projA1])).toMatch(/company_id cannot be changed/);
+    expect((await db.query("update companies set name = 'pwned' where id = $1", [companyB])).affectedRows).toBe(0);
+  });
+  it("a user with no membership sees nothing", async () => {
+    await as(ids.newbie);
+    for (const t of ["companies", "projects", "memberships", "project_members", "invitations", "audit_logs"]) {
+      expect((await rows(`select 1 from ${t}`)).length, t).toBe(0);
+    }
+  });
+  it("anonymous users cannot read anything", async () => {
+    await admin();
+    await db.exec("set role anon");
+    expect(await fails("select 1 from projects")).toMatch(/permission denied/);
+  });
+});
+
+describe("project-scoped access", () => {
+  it("site engineer sees only the assigned project", async () => {
+    await as(ids.engA);
+    expect((await rows<{ code: string }>("select code from projects")).map((r) => r.code)).toEqual(["A-1"]);
+  });
+  it("site engineer cannot edit the project or invite people", async () => {
+    await as(ids.engA);
+    expect((await db.query("update projects set name = 'x' where id = $1", [projA1])).affectedRows).toBe(0);
+    expect(await fails("insert into invitations (company_id, email, role_id, token_hash, invited_by) values ($1, 'a@b.c', $2, 'h1', $3)", [companyA, role.accountant, ids.engA])).toMatch(/row-level security/);
+  });
+  it("a project role never confers company-scope permissions", async () => {
+    await as(ids.engA);
+    const [r] = await rows<{ c: boolean; p: boolean }>("select has_permission($1, null, 'members.manage') as c, has_permission($1, $2, 'tasks.manage') as p", [companyA, projA1]);
+    expect(r).toEqual({ c: false, p: true });
+    const [other] = await rows<{ p: boolean }>("select has_permission($1, $2, 'tasks.manage') as p", [companyA, projA2]);
+    expect(other.p).toBe(false);
+  });
+});
+
+describe("privilege escalation", () => {
+  it("employees cannot change their own role", async () => {
+    await as(ids.engA);
+    expect((await db.query("update memberships set role_id = $1 where user_id = $2", [role.owner, ids.engA])).affectedRows).toBe(0);
+    expect(await fails("insert into project_members (company_id, project_id, user_id, role_id) values ($1, $2, $3, $4)", [companyA, projA2, ids.engA, role.project_manager])).toMatch(/row-level security/);
+  });
+  it("administrator cannot grant the owner role or edit their own role", async () => {
+    await as(ids.adminA);
+    expect(await fails("update memberships set role_id = $1 where user_id = $2", [role.owner, ids.engA])).toMatch(/row-level security/);
+    expect((await db.query("update memberships set role_id = $1 where user_id = $2", [role.owner, ids.adminA])).affectedRows).toBe(0);
+    expect(await fails("insert into invitations (company_id, email, role_id, token_hash, invited_by) values ($1, 'x@y.z', $2, 'h2', $3)", [companyA, role.owner, ids.adminA])).toMatch(/row-level security/);
+  });
+  it("administrator cannot create or edit company roles", async () => {
+    await as(ids.adminA);
+    expect(await fails("insert into roles (company_id, key, name) values ($1, 'custom', 'Custom')", [companyA])).toMatch(/row-level security/);
+  });
+  it("system roles cannot be modified by anyone", async () => {
+    await as(ids.ownerA);
+    expect((await db.query("update roles set name = 'x' where company_id is null")).affectedRows).toBe(0);
+    expect((await db.query("delete from role_permissions where role_id = $1", [role.owner])).affectedRows).toBe(0);
+  });
+});
+
+describe("invitations", () => {
+  const token = "tok_test_1234567890";
+  it("administrator invites; token is stored only as a hash", async () => {
+    await as(ids.adminA);
+    const hash = (await rows<{ h: string }>("select encode(sha256(convert_to($1, 'UTF8')), 'hex') as h", [token]))[0].h;
+    await db.query("insert into invitations (company_id, email, role_id, project_grants, token_hash, invited_by) values ($1, 'new@a.test', $2, $3, $4, $5)",
+      [companyA, role.project_member, JSON.stringify([{ project_id: projA2, role_id: role.store_manager }]), hash, ids.adminA]);
+    expect((await rows("select 1 from invitations where token_hash = $1", [token])).length).toBe(0);
+  });
+  it("wrong email cannot accept", async () => {
+    await as(ids.ownerB, "owner@b.test");
+    expect(await fails("select accept_invitation($1)", [token])).toMatch(/different email/);
+  });
+  it("invited user accepts and receives exactly the granted access", async () => {
+    await as(ids.newbie, "new@a.test");
+    await db.query("select accept_invitation($1)", [token]);
+    expect((await rows<{ code: string }>("select code from projects")).map((r) => r.code)).toEqual(["A-2"]);
+    expect(await fails("select accept_invitation($1)", [token])).toMatch(/invalid or expired/);
+  });
+});
+
+describe("audit log", () => {
+  it("records actor and changes, and is append-only", async () => {
+    await as(ids.ownerA);
+    const log = await rows<{ action: string; table_name: string; actor_id: string }>("select action, table_name, actor_id from audit_logs where company_id = $1 and table_name = 'project_members'", [companyA]);
+    expect(log.length).toBeGreaterThan(0);
+    expect(log.every((l) => l.actor_id === ids.ownerA || l.actor_id === ids.newbie)).toBe(true);
+    expect(await fails("update audit_logs set action = 'x'")).toMatch(/permission denied/);
+    await admin();
+    expect(await fails("delete from audit_logs")).toMatch(/append-only/);
+  });
+  it("engineers cannot read the audit log; invitation tokens never appear in it", async () => {
+    await as(ids.engA);
+    expect((await rows("select 1 from audit_logs")).length).toBe(0);
+    await admin();
+    expect(JSON.stringify(await rows("select new_data from audit_logs where table_name = 'invitations'"))).not.toContain("token_hash");
+  });
+});
+
+describe("Module 01 project management", () => {
+  it("project milestones are tenant-bound and duplicate names are prevented", async () => {
+    await as(ids.ownerA);
+    await db.query("insert into project_milestones (company_id, project_id, name, status, created_by) values ($1, $2, 'Foundation complete', 'planned', $3)", [companyA, projA1, ids.ownerA]);
+    expect(await fails("insert into project_milestones (company_id, project_id, name, created_by) values ($1, $2, 'Foundation complete', $3)", [companyA, projA1, ids.ownerA])).toMatch(/duplicate key|project_milestones_project_id_name_key/);
+    expect(await fails("insert into project_milestones (company_id, project_id, name, created_by) values ($1, $2, 'Cross-tenant milestone', $3)", [companyB, projA1, ids.ownerA])).toMatch(/row-level security|foreign key|composite key/);
+  });
+
+  it("engineers cannot manage milestones or document references", async () => {
+    await as(ids.engA);
+    expect(await fails("insert into project_milestones (company_id, project_id, name, created_by) values ($1, $2, 'Unauthorised milestone', $3)", [companyA, projA1, ids.engA])).toMatch(/row-level security/);
+    expect(await fails("insert into project_documents (company_id, project_id, title, document_type, external_url, uploaded_by) values ($1, $2, 'Unauthorised drawing', 'drawing', 'https://example.test/drawing.pdf', $3)", [companyA, projA1, ids.engA])).toMatch(/row-level security/);
+  });
+
+  it("document records require a single external or stored-file source", async () => {
+    await as(ids.ownerA);
+    expect(await fails("insert into project_documents (company_id, project_id, title, uploaded_by) values ($1, $2, 'Missing source', $3)", [companyA, projA1, ids.ownerA])).toMatch(/project_documents/);
+  });
+
+  it("project team assignment is unique and cannot mix companies", async () => {
+    await as(ids.ownerA);
+    await db.query("insert into project_members (company_id, project_id, user_id, role_id) values ($1, $2, $3, $4)", [companyA, projA2, ids.adminA, role.project_manager]);
+    expect(await fails("insert into project_members (company_id, project_id, user_id, role_id) values ($1, $2, $3, $4)", [companyA, projA2, ids.adminA, role.project_manager])).toMatch(/duplicate key|project_members_project_id_user_id_key/);
+    expect(await fails("insert into project_members (company_id, project_id, user_id, role_id) values ($1, $2, $3, $4)", [companyB, projA1, ids.ownerA, role.project_manager])).toMatch(/row-level security|foreign key|composite key/);
+  });
+
+  it("project activity is visible only to users with project access", async () => {
+    await as(ids.ownerA);
+    await db.query("insert into project_activity (company_id, project_id, actor_id, action, summary) values ($1, $2, $3, 'project_updated', 'Updated test project')", [companyA, projA1, ids.ownerA]);
+    await as(ids.engA);
+    expect((await rows("select 1 from project_activity where project_id = $1", [projA1])).length).toBe(1);
+    expect((await rows("select 1 from project_activity where project_id = $1", [projA2])).length).toBe(0);
+  });
+
+  it("anon role cannot execute has_permission()", async () => {
+    await admin();
+    const [privilege] = await rows<{ execute: boolean }>("select has_function_privilege('anon', 'public.has_permission(uuid,uuid,text)', 'execute') as execute");
+    expect(privilege.execute).toBe(false);
+  });
+});
+
+describe("construction financial workflows", () => {
+  it("baseline BOQ and Indian vendor records are tenant-bound", async () => {
+    await as(ids.ownerA);
+    await db.query("insert into vendors (company_id,name,trade_category,gstin,state_code,state_name,contractor_type,default_tds_section) values ($1,'Kutch TMT & Structural Steel Mills','Steel supplier','27AABCK1234F1Z1','27','Maharashtra','COMPANY_FIRM','194C_COMPANY')", [companyA]);
+    await db.query("insert into boq_cost_heads (company_id,project_id,cost_code,title,original_budget_paise,revised_budget_paise) values ($1,$2,'TEST-01','Civil and RCC',100000000,100000000)", [companyA, projA1]);
+    expect((await rows("select 1 from vendors where company_id=$1",[companyA])).length).toBe(1);
+  });
+
+  it("payment and budget workflows enforce maker-checker separation", async () => {
+    await as(ids.ownerA);
+    const [vendor] = await rows<{ id:string }>("select id from vendors where company_id=$1 limit 1",[companyA]);
+    const [head] = await rows<{ id:string }>("select id from boq_cost_heads where company_id=$1 and project_id=$2 limit 1",[companyA,projA1]);
+    const [payment] = await rows<{ id:string }>(`insert into payment_requests (
+      company_id,project_id,cost_head_id,vendor_id,bill_number,work_description,taxable_paise,gst_rate_percent,
+      supply_type,cgst_paise,sgst_paise,igst_paise,total_gst_paise,gross_invoice_paise,
+      tds_section,tds_rate_percent,tds_paise,retention_percent,retention_paise,net_payable_paise,submitted_by_user_id
+    ) values ($1,$2,$3,$4,'RA-MAKER-01','RCC slab',100000000,18,'INTRA_STATE',9000000,9000000,0,18000000,118000000,
+      '194C_COMPANY',2,2000000,5,5000000,111000000,$5) returning id`,[companyA,projA1,head.id,vendor.id,ids.ownerA]);
+    expect(await fails("select decide_payment_request($1,'APPROVED','Peer review note')",[payment.id])).toMatch(/maker-checker/);
+
+    const [revision] = await rows<{ id:string }>(`insert into budget_revisions (
+      company_id,project_id,cost_head_id,revision_number,delta_paise,justification,submitted_by_user_id
+    ) values ($1,$2,$3,'BCR-MAKER-001',5000000,'Additional MEP scope',$4) returning id`,
+    [companyA,projA1,head.id,ids.ownerA]);
+    expect(await fails("select decide_budget_revision($1,'APPROVED','Peer approval note')",[revision.id])).toMatch(/maker-checker/);
+  });
+
+  it("site engineer can log DPR only on assigned project", async () => {
+    await as(ids.engA);
+    expect(await fails(`insert into site_dprs (
+      company_id,project_id,report_date,weather,skilled_labour_count,unskilled_labour_count,
+      concrete_poured_cum,steel_consumed_mt,milestone_summary,safety_incident_count,logged_by_user_id
+    ) values ($1,$2,'2026-12-15','CLEAR',72,96,110.5,14.5,'Tower slab progress',0,$3)`,
+    [companyA,projA2,ids.engA])).toMatch(/row-level security/);
+  });
+});
+
+describe("operational modules", () => {
+  it("purchase requests remain tenant and project isolated", async () => {
+    await as(ids.ownerA);
+    await db.query("insert into purchase_requests (company_id,project_id,request_number,title,requested_by) values ($1,$2,'PR-0001','RMC materials',$3)", [companyA,projA1,ids.ownerA]);
+    expect((await rows("select 1 from purchase_requests where company_id=$1",[companyA])).length).toBe(1);
+    await as(ids.ownerB);
+    expect((await rows("select 1 from purchase_requests")).length).toBe(0);
+  });
+
+  it("inventory is isolated by project and company", async () => {
+    await as(ids.ownerA);
+    await db.query("insert into inventory_items (company_id,project_id,sku,name,unit,reorder_level) values ($1,$2,'RMC-01','Ready-mix concrete','m3',20)", [companyA,projA1]);
+    await as(ids.engA);
+    expect(await fails("insert into inventory_items (company_id,project_id,sku,name,unit) values ($1,$2,'CEMENT-01','Cement','bags')",[companyA,projA1])).toMatch(/row-level security/);
+  });
+
+  it("labour attendance and notifications remain user or project scoped", async () => {
+    await as(ids.ownerA);
+    await db.query("insert into labour_attendance (company_id,project_id,attendance_date,worker_name,worker_type,present,overtime_hours,wage_rate_paise,logged_by) values ($1,$2,'2026-12-15','Ravi Kumar','SKILLED',true,2,180000,$3)", [companyA,projA1,ids.ownerA]);
+    await as(ids.ownerB);
+    expect((await rows("select 1 from labour_attendance")).length).toBe(0);
+    expect((await rows("select 1 from notifications")).length).toBe(0);
+  });
+});
