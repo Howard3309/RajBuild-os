@@ -1,3 +1,4 @@
+-- RajBuild OS 8609c30, source 0005_construction_modules.sql
 -- RAJBUILD OS Module 02: vendors, BOQ, RA bills, budget revisions and DPR
 
 alter table public.companies
@@ -164,6 +165,8 @@ alter table public.payment_requests enable row level security;
 alter table public.budget_revisions enable row level security;
 alter table public.site_dprs enable row level security;
 
+-- Remove inherited API defaults on these new objects before granting the app's intended privileges.
+revoke all privileges on table public.vendors, public.boq_cost_heads, public.payment_requests, public.budget_revisions, public.site_dprs from public, anon, authenticated;
 grant select,insert,update on public.vendors to authenticated;
 grant select,insert,update on public.boq_cost_heads to authenticated;
 grant select,insert,update on public.payment_requests to authenticated;

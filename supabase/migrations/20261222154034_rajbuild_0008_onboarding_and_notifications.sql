@@ -1,3 +1,4 @@
+-- RajBuild OS 8609c30, source 0008_onboarding_and_notifications.sql
 -- First-company onboarding, last-owner protection and operational notifications
 
 create or replace function public.ensure_not_last_owner() returns trigger
@@ -90,3 +91,7 @@ end $$;
 
 create trigger notify_revision_status after insert or update on public.budget_revisions
   for each row execute function public.notify_on_revision();
+
+revoke execute on function public.ensure_not_last_owner(), public.notify_user(uuid,uuid,text,text,text),
+  public.notify_on_payment(), public.notify_on_revision() from public, anon, authenticated;
+revoke execute on function public.create_first_company(text,text,text,text,text,text) from anon;

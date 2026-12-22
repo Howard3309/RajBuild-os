@@ -1,3 +1,4 @@
+-- RajBuild OS 8609c30, source 0004_revoke_anonymous_execute.sql
 -- Security hardening: prevent anonymous callers from executing permission helpers.
 -- PUBLIC has EXECUTE on functions by default, so grants to authenticated alone are not sufficient.
 

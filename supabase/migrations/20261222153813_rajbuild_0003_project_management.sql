@@ -1,3 +1,4 @@
+-- RajBuild OS 8609c30, source 0003_project_management.sql
 -- RAJBUILD OS Module 01: project management
 
 alter table public.projects
@@ -52,6 +53,8 @@ alter table public.project_milestones enable row level security;
 alter table public.project_documents enable row level security;
 alter table public.project_activity enable row level security;
 
+-- Remove inherited API defaults on these new objects before granting the app's intended privileges.
+revoke all privileges on table public.project_milestones, public.project_documents, public.project_activity from public, anon, authenticated;
 grant select, insert, update, delete on public.project_milestones to authenticated;
 grant select, insert, update, delete on public.project_documents to authenticated;
 grant select, insert on public.project_activity to authenticated;
@@ -78,3 +81,5 @@ create trigger audit_project_documents after insert or update or delete on publi
 
 create trigger lock_tenant_project_milestones before update on public.project_milestones for each row execute function public.prevent_tenant_change();
 create trigger lock_tenant_project_documents before update on public.project_documents for each row execute function public.prevent_tenant_change();
+
+revoke all privileges on sequence public.project_activity_id_seq from public, anon, authenticated;

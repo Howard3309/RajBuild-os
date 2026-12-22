@@ -15,11 +15,13 @@ With no environment variables the app starts a clearly labelled **demo workspace
 
 ### Connect Supabase (live mode)
 
-1. Create a Supabase project (use separate projects for staging and production).
-2. Apply the migrations in order: `supabase/migrations/0001_foundation.sql`, `0002_seed_roles.sql` (Supabase CLI: `supabase db push`).
-3. Copy `.env.example` to `.env.local` and set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY`.
-4. Create the first company: sign up a user, then run `select create_company('Raj Enterprises');` as that user (SQL editor with the user's JWT, or an RPC call from a one-off script). The caller becomes the owner.
-5. In Supabase Auth settings, configure your site URL and email provider. Invitation emails are not sent by the app yet; the admin copies the invite link.
+For an existing deployment, make sure `supabase migration list` shows the same 12 initial versions in both columns. If the versions differ, reconcile them before applying any changes. Do not replay the setup SQL on a live project.
+
+1. For a new installation, link the Supabase CLI to a fresh, dedicated Supabase project with Storage enabled. Check the target before you run `supabase db push --dry-run`, then run `supabase db push` to apply all 12 migrations in order. Use separate projects for staging and production.
+2. Set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY` in the deployment environment. The second value is the browser-safe publishable key or legacy anon key. Use `.env.local` for local runs. Rebuild after changing public environment variables.
+3. Configure the Auth site URL and email provider. Create a verified user in Supabase Auth, then sign in at `/sign-in`. Users without an active company membership go to `/onboarding`. Creating the first workspace makes the signed-in user its owner. Invited employees should follow their invitation links instead.
+4. Verify the dashboard. If the Data API cannot find `public.memberships`, check the project reference, migration history and table first. If the table exists and the authenticated role has access, refresh the API schema cache with `NOTIFY pgrst, 'reload schema';`.
+5. For future schema or permission changes, create a new migration. Keep previously deployed versions in place.
 
 ## Commands
 
@@ -27,7 +29,7 @@ With no environment variables the app starts a clearly labelled **demo workspace
 |---|---|
 | `npm run check` | typecheck, lint, tests, production build |
 | `npm test` | unit tests and database tests (migrations run in an in-process Postgres) |
-| `npm run db:seed:gen` | regenerate `0002_seed_roles.sql` from `src/lib/permissions.ts` |
+| `npm run db:seed:gen` | regenerate `20261222153806_rajbuild_0002_seed_roles.sql` from `src/lib/permissions.ts` |
 
 See `ARCHITECTURE.md`, `DATABASE.md`, `SECURITY.md`, `DEVELOPMENT_STATUS.md` and `CHANGELOG.md`.
 # RajBuild-os

@@ -9,6 +9,15 @@ const migrationsDir = path.resolve(__dirname, "../../supabase/migrations");
 // Minimal stand-in for Supabase's auth schema and roles so the real migrations run unmodified.
 const authStub = `
 create role anon nologin; create role authenticated nologin;
+alter default privileges in schema public grant all on tables to anon, authenticated;
+alter default privileges in schema public grant all on sequences to anon, authenticated;
+alter default privileges in schema public grant execute on functions to anon, authenticated;
+create schema storage;
+create table storage.buckets (id text primary key, name text, public boolean, file_size_limit bigint, allowed_mime_types text[]);
+create table storage.objects (id uuid primary key, bucket_id text, name text);
+alter table storage.objects enable row level security;
+grant usage on schema storage to authenticated;
+grant select, insert, update, delete on storage.objects to authenticated;
 create schema auth;
 create table auth.users (id uuid primary key default gen_random_uuid(), email text, raw_user_meta_data jsonb default '{}');
 create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
@@ -17,6 +26,7 @@ grant usage on schema auth to authenticated;
 grant execute on function auth.uid(), auth.jwt() to authenticated;
 `;
 
+const existingLogin = "00000000-0000-0000-0000-0000000000e1";
 const ids = {
   ownerA: "00000000-0000-0000-0000-0000000000a1",
   adminA: "00000000-0000-0000-0000-0000000000a2",
@@ -44,6 +54,7 @@ async function fails(sql: string, params: unknown[] = []) {
 beforeAll(async () => {
   db = new PGlite();
   await db.exec(authStub);
+  await db.query("insert into auth.users(id,email) values ($1,$2)", [existingLogin, "existing@example.test"]);
   for (const f of readdirSync(migrationsDir).filter((n) => n.endsWith(".sql")).sort()) {
     await db.exec(readFileSync(path.join(migrationsDir, f), "utf8"));
   }
@@ -290,5 +301,30 @@ describe("operational modules", () => {
     await as(ids.ownerB);
     expect((await rows("select 1 from labour_attendance")).length).toBe(0);
     expect((await rows("select 1 from notifications")).length).toBe(0);
+  });
+});
+
+describe("hosted project setup", () => {
+  it("gives a pre-existing login a profile and lets it create its first workspace", async () => {
+    await as(existingLogin);
+    expect(await rows("select id from profiles")).toEqual([{ id: existingLogin }]);
+    expect(await rows("select id from memberships")).toHaveLength(0);
+    expect(await rows("select id from project_members")).toHaveLength(0);
+    await db.query("select create_first_company('New workspace', null, null, null, null, null)");
+    expect(await rows("select r.key from memberships m join roles r on r.id=m.role_id join companies c on c.id=m.company_id where m.user_id=auth.uid() and m.status='active'")).toEqual([{ key: "owner" }]);
+    expect(await rows("select id, code, name, location, status, start_date, target_end_date, contract_value_paise, progress_pct, rera_number, state_code, state_name, project_type from projects")).toHaveLength(0);
+  });
+  it("keeps files private to the project and denies another company's owner", async () => {
+    await as(ids.ownerA);
+    const key = [companyA, projA1, "proof.pdf"].join("/");
+    await db.query("insert into storage.objects(id,bucket_id,name) values (gen_random_uuid(),'project-documents',$1)", [key]);
+    expect(await rows("select name from storage.objects")).toEqual([{ name: key }]);
+    await as(ids.ownerB);
+    expect(await rows("select name from storage.objects")).toHaveLength(0);
+    expect(await fails("insert into storage.objects(id,bucket_id,name) values (gen_random_uuid(),'project-documents',$1)", [key])).toMatch(/row-level security/);
+  });
+  it("does not inherit public API rights that are absent from the app grants", async () => {
+    await admin();
+    expect(await rows("select has_table_privilege('anon','public.memberships','SELECT') as read_grants, has_table_privilege('authenticated','public.memberships','TRUNCATE') as truncate_grants, has_function_privilege('authenticated','public.notify_user(uuid,uuid,text,text,text)','EXECUTE') as notify")).toEqual([{read_grants:false, truncate_grants:false, notify:false}]);
   });
 });

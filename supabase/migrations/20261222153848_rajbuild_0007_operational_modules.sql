@@ -1,3 +1,4 @@
+-- RajBuild OS 8609c30, source 0007_operational_modules.sql
 -- Modules: procurement, inventory, workforce, documents and notifications
 
 create table public.purchase_requests (
@@ -146,6 +147,8 @@ alter table public.wage_entries enable row level security;
 alter table public.project_documents enable row level security;
 alter table public.notifications enable row level security;
 
+-- Remove inherited API defaults on these new objects before granting the app's intended privileges.
+revoke all privileges on table public.purchase_requests, public.purchase_request_items, public.quotations, public.purchase_orders, public.inventory_items, public.stock_movements, public.labour_attendance, public.wage_entries, public.notifications from public, anon, authenticated;
 grant select,insert,update on public.purchase_requests,public.purchase_request_items,public.quotations,public.purchase_orders to authenticated;
 grant select,insert,update on public.inventory_items,public.stock_movements to authenticated;
 grant select,insert,update on public.labour_attendance,public.wage_entries to authenticated;

@@ -1,3 +1,4 @@
+-- RajBuild OS 8609c30, source 0012_operational_integrity.sql
 -- Keep balances in PostgreSQL so movement history and API limits cannot truncate sums.
 create index stock_movements_item_project_idx on public.stock_movements(item_id,project_id);
 create view public.inventory_balances with (security_invoker=true) as
@@ -7,6 +8,8 @@ select i.id, i.company_id, i.project_id, i.sku, i.name, i.unit, i.reorder_level,
     where m.item_id=i.id and m.project_id=i.project_id and m.company_id=i.company_id
   ),0) as balance
 from public.inventory_items i;
+-- Remove inherited API defaults on these new objects before granting the app's intended privileges.
+revoke all privileges on table public.inventory_balances from public, anon, authenticated;
 grant select on public.inventory_balances to authenticated;
 
 alter table public.stock_movements add constraint stock_movement_direction
@@ -87,3 +90,18 @@ create trigger audit_purchase_requests after insert or update or delete on publi
   for each row execute function public.audit_row();
 create trigger audit_purchase_orders after insert or update or delete on public.purchase_orders
   for each row execute function public.audit_row();
+
+revoke all privileges on sequence public.purchase_request_reference_seq from public, anon, authenticated;
+
+-- Verify the login dependencies before refreshing PostgREST.
+do $verify$
+begin
+  if not exists (select from public.roles where company_id is null and key='owner')
+    or not has_table_privilege('authenticated','public.memberships','SELECT')
+    or not has_table_privilege('authenticated','public.project_members','SELECT')
+    or not has_function_privilege('authenticated','public.create_first_company(text,text,text,text,text,text)','EXECUTE')
+    or has_function_privilege('anon','public.create_first_company(text,text,text,text,text,text)','EXECUTE') then
+    raise exception 'Workspace access verification failed';
+  end if;
+end $verify$;
+notify pgrst, 'reload schema';

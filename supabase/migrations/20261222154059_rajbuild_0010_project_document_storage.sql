@@ -1,3 +1,13 @@
+-- RajBuild OS 8609c30, source 0010_project_document_storage.sql
+
+do $guard$
+begin
+  if exists (select from storage.buckets where id='project-documents' or name='project-documents')
+    or exists (select from pg_policies where schemaname='storage' and tablename='objects' and policyname in ('project_documents_insert','project_documents_select','project_documents_update','project_documents_delete')) then
+    raise exception 'Existing document bucket or policies found. Check before installing.';
+  end if;
+end $guard$;
+-- Resolve the outer storage object path explicitly because projects also has a name column.
 -- Supabase Storage bucket and RLS policies for project documents
 
 do $$
@@ -31,8 +41,8 @@ begin
         bucket_id='project-documents'
         and exists (
           select 1 from public.projects p
-          where p.id::text=split_part(name,'/',2)
-            and p.company_id::text=split_part(name,'/',1)
+          where p.id::text=split_part(storage.objects.name,'/',2)
+            and p.company_id::text=split_part(storage.objects.name,'/',1)
             and public.has_permission(p.company_id,p.id,'documents.manage')
         )
       )
@@ -43,8 +53,8 @@ begin
         bucket_id='project-documents'
         and exists (
           select 1 from public.projects p
-          where p.id::text=split_part(name,'/',2)
-            and p.company_id::text=split_part(name,'/',1)
+          where p.id::text=split_part(storage.objects.name,'/',2)
+            and p.company_id::text=split_part(storage.objects.name,'/',1)
             and public.has_permission(p.company_id,p.id,'projects.view')
         )
       )
@@ -55,8 +65,8 @@ begin
         bucket_id='project-documents'
         and exists (
           select 1 from public.projects p
-          where p.id::text=split_part(name,'/',2)
-            and p.company_id::text=split_part(name,'/',1)
+          where p.id::text=split_part(storage.objects.name,'/',2)
+            and p.company_id::text=split_part(storage.objects.name,'/',1)
             and public.has_permission(p.company_id,p.id,'documents.manage')
         )
       )
@@ -64,8 +74,8 @@ begin
         bucket_id='project-documents'
         and exists (
           select 1 from public.projects p
-          where p.id::text=split_part(name,'/',2)
-            and p.company_id::text=split_part(name,'/',1)
+          where p.id::text=split_part(storage.objects.name,'/',2)
+            and p.company_id::text=split_part(storage.objects.name,'/',1)
             and public.has_permission(p.company_id,p.id,'documents.manage')
         )
       )
@@ -76,8 +86,8 @@ begin
         bucket_id='project-documents'
         and exists (
           select 1 from public.projects p
-          where p.id::text=split_part(name,'/',2)
-            and p.company_id::text=split_part(name,'/',1)
+          where p.id::text=split_part(storage.objects.name,'/',2)
+            and p.company_id::text=split_part(storage.objects.name,'/',1)
             and public.has_permission(p.company_id,p.id,'documents.manage')
         )
       )

@@ -1,3 +1,4 @@
+-- RajBuild OS 8609c30, source 0009_contractors_wages_documents.sql
 -- Contractor work orders, wage approvals and storage-backed project documents
 
 create table public.contractors (
@@ -51,6 +52,8 @@ alter table public.contractors enable row level security;
 alter table public.work_orders enable row level security;
 alter table public.work_order_milestones enable row level security;
 
+-- Remove inherited API defaults on these new objects before granting the app's intended privileges.
+revoke all privileges on table public.contractors, public.work_orders, public.work_order_milestones from public, anon, authenticated;
 grant select,insert,update on public.contractors,public.work_orders,public.work_order_milestones to authenticated;
 
 create policy contractors_select on public.contractors for select to authenticated using (is_company_member(company_id));

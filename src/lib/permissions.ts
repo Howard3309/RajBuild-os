@@ -1,5 +1,5 @@
 /**
- * Permission model. The SQL seed in supabase/migrations/0002_seed_roles.sql is generated from this file
+ * Permission model. The SQL seed in supabase/migrations/20261222153806_rajbuild_0002_seed_roles.sql is generated from this file
  * (scripts/gen-seed.mjs) and a test fails if the two drift apart.
  * Server-side checks and PostgreSQL RLS are authoritative; this module also drives UI visibility only.
  */

@@ -1,3 +1,4 @@
+-- RajBuild OS 8609c30, source 0006_atomic_workflows.sql
 -- Atomic maker-checker workflows and baseline BOQ generation
 
 create function public.create_project_boq() returns trigger
@@ -96,3 +97,7 @@ create trigger audit_boq after insert or update or delete on public.boq_cost_hea
 create trigger audit_payments after insert or update or delete on public.payment_requests for each row execute function public.audit_row();
 create trigger audit_revisions after insert or update or delete on public.budget_revisions for each row execute function public.audit_row();
 create trigger audit_dprs after insert or update or delete on public.site_dprs for each row execute function public.audit_row();
+
+revoke execute on function public.create_project_boq() from anon, authenticated;
+revoke execute on function public.decide_payment_request(uuid,text,text), public.mark_payment_paid(uuid,text),
+  public.decide_budget_revision(uuid,text,text) from anon;

@@ -1,3 +1,12 @@
+-- RajBuild OS 8609c30, source 0001_foundation.sql
+
+-- This is a new installation. Stop if any user tables were added since the preflight.
+do $guard$
+begin
+  if exists (select from pg_class where relnamespace='public'::regnamespace and relkind in ('r','p','m','v','S')) then
+    raise exception 'Existing public relations found. Check migration history first.';
+  end if;
+end $guard$;
 -- RAJBUILD OS foundation: identity, tenancy, projects, invitations, audit, RLS.
 -- Every company-owned row carries company_id; project-owned rows also carry project_id.
 
@@ -266,6 +275,8 @@ alter table public.invitations enable row level security;
 alter table public.audit_logs enable row level security;
 
 grant usage on schema public to authenticated;
+-- Remove inherited API defaults on these new objects before granting the app's intended privileges.
+revoke all privileges on table public.companies, public.profiles, public.permissions, public.roles, public.role_permissions, public.memberships, public.projects, public.project_members, public.invitations, public.audit_logs from public, anon, authenticated;
 grant select on public.companies, public.permissions, public.roles, public.role_permissions, public.profiles,
   public.memberships, public.projects, public.project_members, public.invitations, public.audit_logs to authenticated;
 grant update on public.companies, public.profiles to authenticated;
@@ -333,3 +344,19 @@ create policy invitations_update on public.invitations for update to authenticat
 
 create policy audit_select on public.audit_logs for select to authenticated
   using (company_id is not null and public.has_permission(company_id, null, 'audit.view'));
+
+-- Create only missing profiles for users registered before the sign-up trigger existed.
+insert into public.profiles (id, email, full_name)
+select id, lower(email), coalesce(raw_user_meta_data->>'full_name','') from auth.users
+on conflict (id) do nothing;
+
+revoke all privileges on sequence public.audit_logs_id_seq from public, anon, authenticated;
+
+-- The hosted project grants API roles EXECUTE directly in addition to PUBLIC.
+revoke execute on function public.is_company_member(uuid), public.has_permission(uuid,uuid,text),
+  public.create_company(text), public.accept_invitation(text), public.role_is_owner(uuid),
+  public.role_usable_in(uuid,uuid), public.shares_company_with(uuid) from public, anon;
+grant execute on function public.role_is_owner(uuid), public.role_usable_in(uuid,uuid),
+  public.shares_company_with(uuid) to authenticated;
+revoke execute on function public.handle_new_user(), public.audit_row(), public.audit_append_only(),
+  public.prevent_tenant_change() from public, anon, authenticated;

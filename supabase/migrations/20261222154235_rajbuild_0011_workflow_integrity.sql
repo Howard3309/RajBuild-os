@@ -1,3 +1,4 @@
+-- RajBuild OS 8609c30, source 0011_workflow_integrity.sql
 -- Restrict workflow changes to database functions and serialize each decision.
 revoke update, delete on public.payment_requests, public.budget_revisions from authenticated;
 drop policy payments_update on public.payment_requests;
@@ -135,3 +136,5 @@ begin
   end if;
   return coalesce(new,old);
 end $$;
+
+revoke all privileges on sequence public.budget_revision_reference_seq from public, anon, authenticated;
