@@ -33,7 +33,7 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
       supabase.from("project_documents").select("id, title, document_type, external_url, storage_path").eq("project_id", id).eq("company_id", s.company.id).order("created_at", { ascending: false }),
       supabase.from("project_activity").select("id, action, summary, created_at").eq("project_id", id).eq("company_id", s.company.id).order("created_at", { ascending: false }).limit(50),
       supabase.from("project_members").select("user_id, roles(key)").eq("project_id", id).eq("company_id", s.company.id),
-      supabase.from("memberships").select("user_id, profiles(full_name, email)").eq("company_id", s.company.id).eq("status", "active"),
+      supabase.from("memberships").select("user_id").eq("company_id", s.company.id).eq("status", "active"),
     ]);
     if (m.error || d.error || a.error || tm.error || ms.error) throw new Error("Project details could not be loaded.");
     milestones = m.data ?? [];
@@ -43,8 +43,10 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
       user_id: row.user_id,
       roles: row.roles as { key: string } | { key: string }[] | null,
     }));
+    const { data: profiles, error: profileError } = await supabase.from("profiles").select("id, full_name, email").in("id", (ms.data ?? []).map((row) => row.user_id));
+    if (profileError) throw new Error("Project details could not be loaded.");
     members = (ms.data ?? []).map((row) => {
-      const profile = Array.isArray(row.profiles) ? row.profiles[0] : row.profiles;
+      const profile = (profiles ?? []).find((p) => p.id === row.user_id);
       return { id: row.user_id, name: profile?.full_name ?? "", email: profile?.email ?? "" };
     });
   }
