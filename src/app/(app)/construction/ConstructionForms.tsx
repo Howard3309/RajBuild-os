@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useState } from "react";
 import { setCompanyState, createVendor, submitPayment, decidePayment, markPaymentPaid, proposeBudgetRevision, decideBudgetRevision, logDpr, type ActionState } from "./actions";
 import { TDS_SECTION_META, ALLOWED_GST_RATES } from "@/lib/finance";
 
@@ -28,9 +28,10 @@ export function VendorForm() {
 
 export function PaymentForm({projects,vendors,heads}:{projects:{id:string;code:string;name:string}[];vendors:{id:string;name:string;default_tds_section:string}[];heads:{id:string;project_id:string;cost_code:string;title:string}[]}) {
   const [state,action,pending]=useActionState<ActionState,FormData>(submitPayment,undefined);
+  const [projectId, setProjectId] = useState(projects[0]?.id ?? "");
   return <form action={action} className="grid gap-4 p-5 sm:grid-cols-2">
-    <div><label className={label} htmlFor="pay-project">Project</label><select id="pay-project" name="projectId" required className={input}>{projects.map(p=><option key={p.id} value={p.id}>{p.code} - {p.name}</option>)}</select></div>
-    <div><label className={label} htmlFor="pay-head">BOQ cost head</label><select id="pay-head" name="costHeadId" required className={input}>{heads.map(h=><option key={h.id} value={h.id}>{h.cost_code} - {h.title}</option>)}</select></div>
+    <div><label className={label} htmlFor="pay-project">Project</label><select id="pay-project" value={projectId} onChange={event => setProjectId(event.target.value)} name="projectId" required className={input}>{projects.map(p=><option key={p.id} value={p.id}>{p.code} - {p.name}</option>)}</select></div>
+    <div><label className={label} htmlFor="pay-head">BOQ cost head</label><select id="pay-head" key={projectId} required name="costHeadId" className={input}>{!heads.some(h=>h.project_id===projectId) && <option value="">No BOQ for this project</option>}{heads.filter(h=>h.project_id===projectId).map(h=><option key={h.id} value={h.id}>{h.cost_code} - {h.title}</option>)}</select></div>
     <div><label className={label} htmlFor="pay-vendor">Vendor</label><select id="pay-vendor" name="vendorId" required className={input}>{vendors.map(v=><option key={v.id} value={v.id}>{v.name}</option>)}</select></div>
     <div><label className={label} htmlFor="invoice-date">Invoice date</label><input id="invoice-date" name="invoiceDate" type="date" required className={input}/></div>
     <div><label className={label} htmlFor="bill-no">Bill number</label><input id="bill-no" name="billNumber" required className={input}/></div>
@@ -56,9 +57,10 @@ export function MarkPaidForm({id}:{id:string}) {
 
 export function BudgetRevisionForm({projects,heads}:{projects:{id:string;code:string;name:string}[];heads:{id:string;project_id:string;cost_code:string;title:string}[]}) {
   const [state,action,pending]=useActionState<ActionState,FormData>(proposeBudgetRevision,undefined);
+  const [projectId, setProjectId] = useState(projects[0]?.id ?? "");
   return <form action={action} className="grid gap-4 p-5 sm:grid-cols-2">
-    <div><label className={label} htmlFor="rev-project">Project</label><select id="rev-project" name="projectId" className={input}>{projects.map(p=><option key={p.id} value={p.id}>{p.code} - {p.name}</option>)}</select></div>
-    <div><label className={label} htmlFor="rev-head">BOQ cost head</label><select id="rev-head" name="costHeadId" className={input}>{heads.map(h=><option key={h.id} value={h.id}>{h.cost_code} - {h.title}</option>)}</select></div>
+    <div><label className={label} htmlFor="rev-project">Project</label><select id="rev-project" value={projectId} onChange={event => setProjectId(event.target.value)} name="projectId" className={input}>{projects.map(p=><option key={p.id} value={p.id}>{p.code} - {p.name}</option>)}</select></div>
+    <div><label className={label} htmlFor="rev-head">BOQ cost head</label><select id="rev-head" key={projectId} required name="costHeadId" className={input}>{!heads.some(h=>h.project_id===projectId) && <option value="">No BOQ for this project</option>}{heads.filter(h=>h.project_id===projectId).map(h=><option key={h.id} value={h.id}>{h.cost_code} - {h.title}</option>)}</select></div>
     <div><label className={label} htmlFor="delta">Delta (₹ lakh)</label><input id="delta" name="deltaLakhs" type="number" step="0.5" required className={input}/></div>
     <div><label className={label} htmlFor="justification">Justification</label><input id="justification" name="justification" required minLength={10} className={input}/></div>
     <div className="sm:col-span-2"><button disabled={pending} className="rounded-md bg-navy-900 px-4 py-2 text-sm font-semibold text-white">{pending?"Submitting":"Propose revision"}</button></div>

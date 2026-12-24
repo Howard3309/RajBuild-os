@@ -2,7 +2,7 @@ import { requireSession } from "@/lib/session";
 import { can } from "@/lib/permissions";
 import { listProjects } from "@/lib/projects";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { formatINR } from "@/lib/money";
+import { formatPaymentINR } from "@/lib/money";
 import { DemoNotice, EmptyState, PageHeader, Panel, Pill } from "@/components/ui";
 import { PurchaseRequestForm, PurchaseRequestDecisionForm, PurchaseOrderForm } from "../operations/OperationForms";
 
@@ -61,7 +61,7 @@ export default async function ProcurementPage() {
           {orders.data.length === 0 ? <EmptyState title="No purchase orders">Issued orders for your projects will appear here.</EmptyState> : <ul className="divide-y divide-line">
             {orders.data.map((order) => <li key={order.id} className="flex justify-between gap-3 px-5 py-3">
               <div><p className="font-semibold text-ink">{order.po_number}</p><p className="text-xs text-ink-faint">{projectCodes.get(order.project_id)} · {order.status}</p></div>
-              <p className="text-sm font-medium">{formatINR(order.amount_paise)}</p>
+              <p className="text-sm font-medium">{formatPaymentINR(order.amount_paise)}</p>
             </li>)}
           </ul>}
         </Panel>

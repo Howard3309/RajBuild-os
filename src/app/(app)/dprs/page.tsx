@@ -9,7 +9,8 @@ export default async function DprsPage(){
  type Project={id:string;code:string;name:string};
  type Dpr={id:string;report_date:string;weather:string;skilled_labour_count:number;unskilled_labour_count:number;concrete_poured_cum:number;steel_consumed_mt:number;safety_incident_count:number;milestone_summary:string};
  let projects:Project[]=[];let dprs:Dpr[]=[];
- if(s.mode==="live"){const supabase=await createSupabaseServerClient();const [p,d]=await Promise.all([supabase.from("projects").select("id,code,name").eq("company_id",s.company.id).order("code"),supabase.from("site_dprs").select("*").eq("company_id",s.company.id).order("report_date",{ascending:false})]);projects=p.data??[];dprs=d.data??[];}
+ if(s.mode==="live"){const supabase=await createSupabaseServerClient();const [p,d]=await Promise.all([supabase.from("projects").select("id,code,name").eq("company_id",s.company.id).order("code"),supabase.from("site_dprs").select("*").eq("company_id",s.company.id).order("report_date",{ascending:false})]);if (p.error || d.error) throw new Error("Could not load dprs records.");
+    projects=p.data??[];dprs=d.data??[];}
  const canLog=projects.some(p=>can(s.grants,"sitereports.submit",p.id));
  return <><PageHeader title="Site progress" subtitle="Daily progress reports for labour, concrete, steel and HSE."/>
  {s.mode==="demo"&&<DemoNotice>Site DPR entry is live-database only in this module.</DemoNotice>}

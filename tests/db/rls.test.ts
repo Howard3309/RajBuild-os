@@ -374,3 +374,51 @@ describe("invoice integrity", () => {
     expect(await fails(sql.replace("5,500","6,500"),invalid)).toMatch(/bill_calculations/);
   });
 });
+
+describe("live dashboard", () => {
+  const read = async () => (await rows<{items: {id:string;orders:string|null}[]}>(
+    "select dashboard_finance($1) as items",[companyA]))[0].items;
+
+  it("limits results to financially visible projects and companies", async () => {
+    await as(ids.ownerB);
+    expect(await read()).toEqual([]);
+    await as(ids.engA);
+    expect(await read()).toEqual([]);
+    await as(ids.ownerA);
+    expect(await rows("select has_function_privilege('anon','public.dashboard_finance(uuid)','execute') as allowed"))
+      .toEqual([{allowed:false}]);
+  });
+
+  it("keeps bill states distinct and avoids multiplying totals across cost heads and orders", async () => {
+    await admin();
+    await db.exec("begin");
+    try {
+      const [project] = await rows<{id:string}>(`insert into projects(company_id,code,name,contract_value_paise)
+        values ($1,'DASH','Dashboard test',120000) returning id`,[companyA]);
+      const [vendor] = await rows<{id:string}>(`insert into vendors
+        (company_id,name,trade_category,gstin,state_code,state_name,contractor_type,default_tds_section)
+        values ($1,'Dash vendor','Steel','27AABCK1236F1Z1','27','Maharashtra','COMPANY_FIRM','NONE') returning id`,[companyA]);
+      await db.query(`insert into payment_requests(company_id,project_id,cost_head_id,vendor_id,
+        bill_number,work_description,taxable_paise,gst_rate_percent,supply_type,cgst_paise,sgst_paise,
+        total_gst_paise,gross_invoice_paise,tds_section,tds_rate_percent,tds_paise,
+        retention_percent,retention_paise,net_payable_paise,submitted_by_user_id,status)
+        select $1,$2,(select id from boq_cost_heads where project_id=$2 limit 1),$3,
+        s,'Test',100*n,18,'INTRA_STATE',9*n,9*n,18*n,118*n,'NONE',0,0,5,5*n,113*n,$4,s
+        from (values ('PAID',1),('APPROVED',2),('PENDING_APPROVAL',3),('REJECTED',4)) t(s,n)`,
+        [companyA,project.id,vendor.id,ids.ownerA]);
+      const [req] = await rows<{id:string}>(`insert into purchase_requests(company_id,project_id,title,requested_by)
+        values ($1,$2,'Steel',$3) returning id`,[companyA,project.id,ids.ownerA]);
+      await db.query(`insert into purchase_orders(company_id,project_id,request_id,vendor_id,po_number,amount_paise,status)
+        values ($1,$2,$3,$4,'PO1',500,'ISSUED')`,[companyA,project.id,req.id,vendor.id]);
+      await as(ids.ownerA);
+      expect((await read()).find(r => r.id === project.id)).toMatchObject({
+        budget:"120000",billed:"300",paid:"113",due:"226",pending:"339",orders:"500",
+      });
+      await admin();
+      await db.query("insert into project_members(company_id,project_id,user_id,role_id) values ($1,$2,$3,$4)",
+        [companyA,project.id,ids.engA,role.accountant]);
+      await as(ids.engA);
+      expect(await read()).toEqual([expect.objectContaining({id:project.id,orders:null,due:"226"})]);
+    } finally { await db.exec("rollback"); }
+  });
+});

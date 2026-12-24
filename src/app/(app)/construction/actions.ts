@@ -104,6 +104,7 @@ export async function markPaymentPaid(_prev: ActionState, form: FormData): Promi
   const supabase = await createSupabaseServerClient();
   const { error } = await supabase.rpc("mark_payment_paid", { p_payment_id: parsed.data.id, p_utr: parsed.data.utr });
   if (error) return { error: "The payment could not be marked paid." };
+  revalidatePath("/dashboard");
   revalidatePath("/payments");
   return { ok: true, message: "Payment disbursement recorded." };
 }

@@ -1,3 +1,4 @@
+import { FinancialPanel } from "./FinancialPanel";
 import type { Metadata } from "next";
 import { requireSession } from "@/lib/session";
 import { can } from "@/lib/permissions";
@@ -55,6 +56,7 @@ export default async function DashboardPage() {
               : "An administrator can assign you to a project."}
           </EmptyState>
         </Panel> : <>
+          <FinancialPanel companyId={s.company.id} />
           <dl className="mb-6 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
             {[
               { label: "Visible projects", value: projects.length },
@@ -101,7 +103,7 @@ export default async function DashboardPage() {
   return (
     <>
       <PageHeader title="Dashboard" subtitle={`${visible.length} project${visible.length === 1 ? "" : "s"} you can access at ${s.company.name}`} />
-      <DemoNotice>Figures are sample data for design review. Real projects and finance arrive with phases 2 and 3.</DemoNotice>
+      <DemoNotice>Figures are sample data for design review.</DemoNotice>
 
       {hasFinance ? (
         <Panel className="mb-6">

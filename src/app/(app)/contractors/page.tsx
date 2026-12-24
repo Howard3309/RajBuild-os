@@ -17,6 +17,7 @@ export default async function ContractorsPage() {
       supabase.from("projects").select("id,code,name").eq("company_id",s.company.id).order("code"),
       supabase.from("work_orders").select("id,work_order_number,title,contract_value_paise,status").eq("company_id",s.company.id).order("created_at",{ascending:false}),
     ]);
+    if (c.error || p.error || w.error) throw new Error("Could not load contractors records.");
     contractors=c.data??[];projects=p.data??[];workOrders=w.data??[];
   }
   const canManage=projects.length>0 && projects.some((p)=>can(s.grants,"contractors.manage",p.id));
