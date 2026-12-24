@@ -312,7 +312,7 @@ describe("hosted project setup", () => {
     expect(await rows("select id from project_members")).toHaveLength(0);
     await db.query("select create_first_company('New workspace', null, null, null, null, null)");
     expect(await rows("select r.key from memberships m join roles r on r.id=m.role_id join companies c on c.id=m.company_id where m.user_id=auth.uid() and m.status='active'")).toEqual([{ key: "owner" }]);
-    expect(await rows("select id, code, name, location, status, start_date, target_end_date, contract_value_paise, progress_pct, rera_number, state_code, state_name, project_type from projects")).toHaveLength(0);
+    expect(await rows("select id, code, name, location, status, start_date, target_end_date, contract_value_paise, progress_pct, rera_number, state_code, state_name, project_type from project_register($1)", [companyA])).toHaveLength(0);
   });
   it("keeps files private to the project and denies another company's owner", async () => {
     await as(ids.ownerA);
@@ -419,6 +419,109 @@ describe("live dashboard", () => {
         [companyA,project.id,ids.engA,role.accountant]);
       await as(ids.engA);
       expect(await read()).toEqual([expect.objectContaining({id:project.id,orders:null,due:"226"})]);
+    } finally { await db.exec("rollback"); }
+  });
+});
+
+describe("project financial registers", () => {
+  it("seeds a late contract once and preserves approved revisions on repricing", async () => {
+    await as(ids.ownerA);
+    await db.exec("begin");
+    try {
+      const [p] = await rows<{id:string}>("insert into projects(company_id,code,name) values ($1,'LATE','Late start') returning id",[companyA]);
+      const edit = "update projects set contract_value_paise=$1 where id=$2 returning id";
+      await db.query(edit,[0,p.id]);
+      const totals = () => rows("select count(*)::int as heads,sum(original_budget_paise)::int as original,sum(revised_budget_paise)::int as revised from boq_register($1) where project_id=$2",[companyA,p.id]);
+      expect(await totals()).toEqual([{heads:0,original:null,revised:null}]);
+      await db.query(edit,[10001,p.id]);
+      expect(await totals()).toEqual([{heads:3,original:10001,revised:10001}]);
+      await db.query("insert into project_members(company_id,project_id,user_id,role_id) values ($1,$2,$3,$4)",[companyA,p.id,ids.adminA,role.project_manager]);
+      await as(ids.adminA);
+      const [revision] = await rows<{id:string}>(`insert into budget_revisions(company_id,project_id,cost_head_id,
+        delta_paise,justification,submitted_by_user_id)
+        select company_id,project_id,id,777,'Extra concrete',auth.uid() from boq_cost_heads where project_id=$1 limit 1 returning id`,[p.id]);
+      await as(ids.ownerA);
+      await db.query("select decide_budget_revision($1,'APPROVED','Approved extra work')",[revision.id]);
+      for (const price of [10001,0,24000]) await db.query(edit,[price,p.id]);
+      expect(await totals()).toEqual([{heads:3,original:10001,revised:10778}]);
+      await admin();
+      expect(await rows("select revised_budget_paise::int as revised from projects where id=$1",[p.id])).toEqual([{revised:10778}]);
+    } finally { await db.exec("rollback"); }
+  });
+
+  it("separates contract, BOQ labels and history across mixed project roles", async () => {
+    await as(ids.ownerA);
+    await db.exec("begin");
+    try {
+      const [first,second] = await rows<{id:string}>(`insert into projects(company_id,code,name,contract_value_paise)
+        values ($1,'REG1','Site one',85001),($1,'REG2','Site two',33000) returning id`,[companyA]);
+      await db.query(`insert into project_members(company_id,project_id,user_id,role_id)
+        values ($1,$2,$3,$4),($1,$5,$3,$6)`,[companyA,first.id,ids.adminA,role.site_engineer,second.id,role.project_manager]);
+      const prices = () => rows("select contract_value_paise::int as price from project_register($1) where id in ($2,$3) order by code",[companyA,first.id,second.id]);
+      expect(await prices()).toEqual([{price:85001},{price:33000}]);
+      await as(ids.adminA);
+      expect(await prices()).toEqual([{price:null},{price:33000}]);
+      expect(await rows("select cost_code from boq_register($1) where project_id=$2 and original_budget_paise is null and revised_budget_paise is null and approved_amendments_paise is null",[companyA,first.id])).toHaveLength(3);
+      expect(await rows("select id from boq_cost_heads where project_id=$1",[first.id])).toHaveLength(0);
+      expect(await rows("select table_name from audit_logs where record_id=$1 or new_data->>'project_id'=$1::text",[first.id])).toEqual([{table_name:"project_members"}]);
+      expect((await rows("select id from audit_register($1) where table_name='projects'",[companyA])).length).toBeGreaterThan(0);
+      await as(ids.ownerB);
+      expect(await prices()).toHaveLength(0);
+      expect(await rows("select * from boq_register($1)",[companyA])).toHaveLength(0);
+      expect(await rows("select * from audit_register($1)",[companyA])).toHaveLength(0);
+    } finally { await db.exec("rollback"); }
+  });
+
+  it("limits direct project reads to non-financial columns", async () => {
+    await as(ids.engA);
+    for (const field of ["contract_value_paise","original_budget_paise","revised_budget_paise"]) {
+      expect(await fails("select "+field+" from projects")).toMatch(/permission denied/);
+    }
+    expect(await rows("select id,name from projects")).toHaveLength(1);
+    for (const fn of ["project_register","boq_register","audit_register"]) {
+      expect(await rows("select has_function_privilege('anon',$1,'execute') as allowed",["public."+fn+"(uuid)"])).toEqual([{allowed:false}]);
+    }
+  });
+});
+
+describe("site monitoring", () => {
+  it("prevents reversed milestone dates and invalid progress", async () => {
+    await as(ids.ownerA);
+    const sql = "insert into project_milestones(company_id,project_id,name,start_date,due_date,status,progress_pct) values ($1,$2,'Bad dates',$3,$4,'in_progress',$5)";
+    expect(await fails(sql,[companyA,projA1,"2026-05-03","2026-05-02",10])).toMatch(/milestone_dates/);
+    expect(await fails(sql,[companyA,projA1,"2026-05-03","2026-05-05",110])).toMatch(/progress_pct/);
+  });
+  it("allows a manager to schedule a team milestone and records completion", async () => {
+    await as(ids.ownerA);
+    await db.exec("begin");
+    try {
+      const [p] = await rows<{id:string}>("insert into projects(company_id,code,name) values ($1,'GAN','Timeline') returning id",[companyA]);
+      await db.query("insert into project_members(company_id,project_id,user_id,role_id) values ($1,$2,$3,$4)",[companyA,p.id,ids.engA,role.project_manager]);
+      const [m] = await rows<{id:string}>("insert into project_milestones(company_id,project_id,name) values ($1,$2,'Spans') returning id",[companyA,p.id]);
+      await as(ids.engA);
+      expect(await rows(`update project_milestones set start_date='2026-12-01',due_date='2026-12-15',status='completed'
+        where id=$1 returning progress_pct,completed_at is not null as done,created_by`,[m.id]))
+        .toEqual([{progress_pct:100,done:true,created_by:ids.ownerA}]);
+      await as(ids.ownerB);
+      expect((await db.query("update project_milestones set status='blocked' where id=$1",[m.id])).affectedRows).toBe(0);
+    } finally { await db.exec("rollback"); }
+  });
+  it("adds daily materials, keeps latest estimates and never changes official progress", async () => {
+    await as(ids.engA);
+    await db.exec("begin");
+    try {
+      const progress = () => rows("select progress_pct from projects where id=$1",[projA1]);
+      const before = await progress();
+      await db.query(`insert into site_dprs(company_id,project_id,report_date,weather,skilled_labour_count,
+        unskilled_labour_count,concrete_poured_cum,steel_consumed_mt,milestone_summary,safety_incident_count,
+        logged_by_user_id,logged_at,site_progress_pct)
+        select $1,$2,'2026-10-12','CLEAR',n,2,n,3,'Reinforcement',n,auth.uid(),
+        '2026-10-12 08:00Z'::timestamptz+n*interval '1 hour',case when n=2 then null else 45 end from generate_series(1,2) n`,[companyA,projA1]);
+      const read = () => rows("select progress,crew::int,concrete::int,steel::int,incidents::int from site_reporting_days($1,$2)",[companyA,projA1]);
+      expect(await read()).toEqual([{progress:45,crew:4,concrete:3,steel:6,incidents:3}]);
+      expect(await progress()).toEqual(before);
+      await as(ids.ownerB);
+      expect(await read()).toEqual([]);
     } finally { await db.exec("rollback"); }
   });
 });

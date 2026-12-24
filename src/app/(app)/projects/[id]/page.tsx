@@ -1,3 +1,7 @@
+import { Gantt } from "@/components/Gantt";
+import { indiaToday } from "@/lib/schedule";
+import { allOptions } from "@/lib/pagination";
+import { SiteActivity } from "@/components/SiteActivity";
 import { notFound } from "next/navigation";
 import { requireSession } from "@/lib/session";
 import { can } from "@/lib/permissions";
@@ -5,9 +9,9 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { listProjects } from "@/lib/projects";
 import { formatINRCompact } from "@/lib/money";
 import { DEMO_PROJECTS } from "@/lib/demo-data";
-import { DemoNotice, EmptyState, PageHeader, Panel, Pill, StatusPill } from "@/components/ui";
+import { DemoNotice, EmptyState, PageHeader, Panel, StatusPill } from "@/components/ui";
 import { ProjectEditForm } from "../ProjectEditForm";
-import { DocumentForm, MilestoneForm, MilestoneStatusForm, TeamAssignmentForm } from "../ModuleForms";
+import { DocumentForm, MilestoneForm, type Milestone, TeamAssignmentForm } from "../ModuleForms";
 
 export default async function ProjectDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -17,10 +21,11 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
   const project = projects.find((p) => p.id === id);
   if (!project) notFound();
 
+  const showContract = can(s.grants, "budget.view", id);
   const canManage = can(s.grants, "projects.manage", id);
   const canManageTeam = can(s.grants, "members.manage");
   const canManageDocuments = can(s.grants, "documents.manage", id);
-  let milestones: { id: string; name: string; due_date: string | null; status: string }[] = [];
+  let milestones: Milestone[] = [];
   let documents: { id: string; title: string; document_type: string; external_url: string | null; storage_path: string | null }[] = [];
   let activity: { id: number; action: string; summary: string; created_at: string }[] = [];
   let team: { user_id: string; roles: { key: string } | { key: string }[] | null }[] = [];
@@ -29,14 +34,16 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
   if (s.mode === "live") {
     const supabase = await createSupabaseServerClient();
     const [m, d, a, tm, ms] = await Promise.all([
-      supabase.from("project_milestones").select("id, name, due_date, status").eq("project_id", id).eq("company_id", s.company.id).order("sort_order").order("due_date"),
+      allOptions((start,end) => supabase.from("project_milestones")
+        .select("id,name,start_date,due_date,status,progress_pct", {count:"exact"}).eq("project_id",id)
+        .eq("company_id",s.company.id).order("sort_order").order("start_date").order("due_date").order("id").range(start,end)),
       supabase.from("project_documents").select("id, title, document_type, external_url, storage_path").eq("project_id", id).eq("company_id", s.company.id).order("created_at", { ascending: false }),
       supabase.from("project_activity").select("id, action, summary, created_at").eq("project_id", id).eq("company_id", s.company.id).order("created_at", { ascending: false }).limit(50),
       supabase.from("project_members").select("user_id, roles(key)").eq("project_id", id).eq("company_id", s.company.id),
       supabase.from("memberships").select("user_id").eq("company_id", s.company.id).eq("status", "active"),
     ]);
-    if (m.error || d.error || a.error || tm.error || ms.error) throw new Error("Project details could not be loaded.");
-    milestones = m.data ?? [];
+    if (d.error || a.error || tm.error || ms.error) throw new Error("Project details could not be loaded.");
+    milestones = m;
     documents = d.data ?? [];
     activity = a.data ?? [];
     team = (tm.data ?? []).map((row) => ({
@@ -60,33 +67,38 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
       <div className="grid gap-6 lg:grid-cols-3">
         <Panel className="lg:col-span-2">
           <h2 className="border-b border-line px-5 py-3 text-base font-semibold text-ink">Overview</h2>
-          <dl className="grid grid-cols-2 gap-px bg-line sm:grid-cols-4">
+          <dl className={`grid grid-cols-2 gap-px bg-line ${showContract ? "sm:grid-cols-4" : "sm:grid-cols-3"}`}>
             <div className="bg-white px-5 py-4"><dt className="text-xs text-ink-faint">Status</dt><dd className="mt-2"><StatusPill status={project.status} /></dd></div>
             <div className="bg-white px-5 py-4"><dt className="text-xs text-ink-faint">Progress</dt><dd className="mt-1 text-xl font-bold text-ink">{project.progressPct}%</dd></div>
             <div className="bg-white px-5 py-4"><dt className="text-xs text-ink-faint">Target end</dt><dd className="mt-1 text-sm font-semibold text-ink">{project.targetEndDate ?? "Not set"}</dd></div>
-            <div className="bg-white px-5 py-4"><dt className="text-xs text-ink-faint">Contract value</dt><dd className="mt-1 text-sm font-semibold text-ink">{project.contractValuePaise === null ? "Not set" : formatINRCompact(project.contractValuePaise)}</dd></div>
+            {showContract && <div className="bg-white px-5 py-4"><dt className="text-xs text-ink-faint">Contract value</dt><dd className="mt-1 text-sm font-semibold text-ink">{project.contractValuePaise === null ? "Not set" : formatINRCompact(project.contractValuePaise)}</dd></div>}
           </dl>
           {demo && <p className="border-t border-line px-5 py-3 text-xs text-ink-faint">Manager: {demo.manager}. Timeline and financial figures are sample values.</p>}
         </Panel>
         {canManage && (
           <Panel>
             <h2 className="border-b border-line px-5 py-3 text-base font-semibold text-ink">Edit project</h2>
-            <ProjectEditForm project={project} />
+            <ProjectEditForm project={project} showContract={showContract} />
           </Panel>
         )}
       </div>
 
+      <div className="mt-6">
+        <Gantt title="Milestone schedule" today={indiaToday()} rows={milestones.map(m => ({
+          id:m.id, name:m.name, start:m.start_date, end:m.due_date, progress:m.progress_pct, status:m.status,
+        }))} />
+        {s.mode==="live" && can(s.grants,"sitereports.submit",id) &&
+          <SiteActivity companyId={s.company.id} projectId={id} official={project.progressPct} />}
+      </div>
       <div className="mt-6 grid gap-6 lg:grid-cols-2">
-        <Panel>
-          <h2 className="border-b border-line px-5 py-3 text-base font-semibold text-ink">Milestones</h2>
-          {milestones.length === 0 ? <EmptyState title="No milestones yet">{canManage ? "Add the first milestone below." : "No milestones have been recorded."}</EmptyState> : (
-            <ul className="divide-y divide-line">
-              {milestones.map((m) => <li key={m.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3"><div><p className="font-medium text-ink">{m.name}</p><p className="text-xs text-ink-faint">{m.due_date ? `Due ${m.due_date}` : "No due date"}</p></div>{canManage ? <MilestoneStatusForm projectId={id} milestoneId={m.id} status={m.status} /> : <Pill kind="neutral">{m.status.replace("_", " ")}</Pill>}</li>)}
-            </ul>
-          )}
-          {canManage && <div className="border-t border-line"><MilestoneForm projectId={id} /></div>}
-        </Panel>
-
+        {canManage && <Panel>
+          <h2 className="border-b border-line px-5 py-3 text-base font-semibold text-ink">Manage milestones</h2>
+          {milestones.map(m => <details key={m.id} className="border-b border-line">
+            <summary className="cursor-pointer px-5 py-3 text-sm font-medium">{m.name} · {m.status.replace("_"," ")} · Edit</summary>
+            <MilestoneForm projectId={id} milestone={m} />
+          </details>)}
+          <MilestoneForm projectId={id} />
+        </Panel>}
         <Panel>
           <h2 className="border-b border-line px-5 py-3 text-base font-semibold text-ink">Team</h2>
           {team.length === 0 ? <EmptyState title="No team assignments">{canManageTeam ? "Assign an employee below." : "No employees are assigned to this project."}</EmptyState> : (

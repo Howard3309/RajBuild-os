@@ -1,3 +1,5 @@
+import { Gantt } from "@/components/Gantt";
+import { indiaToday } from "@/lib/schedule";
 import { FinancialPanel } from "./FinancialPanel";
 import type { Metadata } from "next";
 import { requireSession } from "@/lib/session";
@@ -41,7 +43,7 @@ export default async function DashboardPage() {
 
   if (s.mode === "live") {
     const projects = await listProjects(s);
-    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    const today = indiaToday();
     const overdue = projects.filter((project) => project.status !== "completed" && project.targetEndDate && project.targetEndDate < today);
     const overdueIds = new Set(overdue.map((project) => project.id));
     const active = projects.filter((project) => project.status === "active").length;
@@ -68,6 +70,10 @@ export default async function DashboardPage() {
               <dd className={`mt-2 text-3xl font-bold tracking-tight ${attention ? "text-warn" : "text-ink"}`}>{value}</dd>
             </div>)}
           </dl>
+          <Gantt title="Project schedule" today={today} rows={portfolio.map(p => ({
+            id: p.id, name: p.name, status: p.status, progress: p.progressPct,
+            start: p.startDate, end: p.targetEndDate, href: `/projects/${p.id}#schedule`,
+          }))} />
           <Panel>
             <header className="flex items-center justify-between gap-4 border-b border-line px-5 py-4">
               <h2 className="font-semibold">Project progress</h2>

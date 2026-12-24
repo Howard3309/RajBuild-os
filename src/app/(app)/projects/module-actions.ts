@@ -10,61 +10,44 @@ export type ModuleActionState = { ok?: boolean; error?: string; message?: string
 
 const projectIdSchema = z.string().uuid("Invalid project.");
 
-export async function addMilestone(_prev: ModuleActionState, form: FormData): Promise<ModuleActionState> {
+const optionalDate = z.union([z.iso.date(),z.literal("")]).transform(value => value || null);
+const milestoneInput = z.object({
+  projectId: projectIdSchema,
+  milestoneId: projectIdSchema.optional(),
+  name: z.string().trim().min(2).max(160),
+  startDate: optionalDate,
+  dueDate: optionalDate,
+  status: z.enum(["planned", "in_progress", "completed", "blocked"]),
+  progress: z.union([z.literal("").transform(() => null), z.coerce.number().int().min(0).max(100)]),
+});
+
+export async function saveMilestone(_prev: ModuleActionState, form: FormData): Promise<ModuleActionState> {
   const s = await requireSession();
   if (s.mode === "demo") return { error: "Demo mode is read-only." };
-  const parsed = z.object({
-    projectId: projectIdSchema,
-    name: z.string().trim().min(2).max(160),
-    dueDate: z.string().optional().transform((v) => v || null),
-    status: z.enum(["planned", "in_progress", "completed", "blocked"]),
-  }).safeParse({ projectId: form.get("projectId"), name: form.get("name"), dueDate: form.get("dueDate"), status: form.get("status") });
+  const parsed = milestoneInput.safeParse(Object.fromEntries(form));
   if (!parsed.success) return { error: parsed.error.issues[0].message };
-  if (!can(s.grants, "projects.manage", parsed.data.projectId)) return { error: "You cannot manage milestones for this project." };
-
-  const supabase = await createSupabaseServerClient();
-  const { error } = await supabase.from("project_milestones").insert({
-    company_id: s.company.id, project_id: parsed.data.projectId, name: parsed.data.name,
-    due_date: parsed.data.dueDate, status: parsed.data.status,
-    completed_at: parsed.data.status === "completed" ? new Date().toISOString() : null,
-    created_by: s.user.id,
+  const d = parsed.data;
+  if (!can(s.grants, "projects.manage", d.projectId)) return { error: "You cannot manage milestones for this project." };
+  if (d.startDate && (!d.dueDate || d.dueDate < d.startDate)) return { error: "Set a due date on or after the start date." };
+  if (d.progress === 100 && d.status !== "completed") return { error: "Select Completed or lower progress below 100%." };
+  if (d.progress && d.status === "planned") return { error: "Select In progress or Blocked to report work started." };
+  const db = await createSupabaseServerClient();
+  const fields = {
+    name:d.name, start_date:d.startDate, due_date:d.dueDate, status:d.status,
+    progress_pct:d.status==="completed" ? 100 : d.progress,
+  };
+  const result = d.milestoneId
+    ? await db.from("project_milestones").update(fields).eq("company_id",s.company.id)
+        .eq("project_id",d.projectId).eq("id",d.milestoneId).select("id").single()
+    : await db.from("project_milestones").insert({...fields, company_id:s.company.id, project_id:d.projectId, created_by:s.user.id});
+  if (result.error) return { error: result.error.code === "23505" ? "This name is already used." : "The milestone could not be saved." };
+  const { error } = await db.from("project_activity").insert({
+    company_id:s.company.id, project_id:d.projectId, actor_id:s.user.id,
+    action:d.milestoneId ? "milestone_updated" : "milestone_created",
+    summary:`${d.name} · ${d.status.replace("_"," ")}${fields.progress_pct === null ? "" : " · "+fields.progress_pct+"%"}`,
   });
-  if (error) {
-    if (error.code === "23505") return { error: "A milestone with this name already exists." };
-    return { error: "The milestone could not be created." };
-  }
-  await supabase.from("project_activity").insert({
-    company_id: s.company.id, project_id: parsed.data.projectId, actor_id: s.user.id,
-    action: "milestone_created", summary: `Created milestone ${parsed.data.name}`,
-  });
-  revalidatePath(`/projects/${parsed.data.projectId}`);
-  return { ok: true, message: "Milestone added." };
-}
-
-export async function updateMilestoneStatus(_prev: ModuleActionState, form: FormData): Promise<ModuleActionState> {
-  const s = await requireSession();
-  if (s.mode === "demo") return { error: "Demo mode is read-only." };
-  const parsed = z.object({
-    projectId: projectIdSchema,
-    milestoneId: projectIdSchema,
-    status: z.enum(["planned", "in_progress", "completed", "blocked"]),
-  }).safeParse({ projectId: form.get("projectId"), milestoneId: form.get("milestoneId"), status: form.get("status") });
-  if (!parsed.success) return { error: parsed.error.issues[0].message };
-  if (!can(s.grants, "projects.manage", parsed.data.projectId)) return { error: "You cannot manage milestones for this project." };
-
-  const supabase = await createSupabaseServerClient();
-  const { data: milestone } = await supabase.from("project_milestones").select("name").eq("id", parsed.data.milestoneId).eq("project_id", parsed.data.projectId).maybeSingle();
-  const { error } = await supabase.from("project_milestones").update({
-    status: parsed.data.status,
-    completed_at: parsed.data.status === "completed" ? new Date().toISOString() : null,
-  }).eq("id", parsed.data.milestoneId).eq("project_id", parsed.data.projectId);
-  if (error) return { error: "The milestone status could not be updated." };
-  await supabase.from("project_activity").insert({
-    company_id: s.company.id, project_id: parsed.data.projectId, actor_id: s.user.id,
-    action: "milestone_updated", summary: `Changed milestone ${milestone?.name ?? "status"} to ${parsed.data.status}`,
-  });
-  revalidatePath(`/projects/${parsed.data.projectId}`);
-  return { ok: true, message: "Milestone status updated." };
+  revalidatePath(`/projects/${d.projectId}`);
+  return { ok: true, message: error ? "Milestone saved. Activity logging failed." : "Milestone saved." };
 }
 
 export async function addProjectDocument(_prev: ModuleActionState, form: FormData): Promise<ModuleActionState> {

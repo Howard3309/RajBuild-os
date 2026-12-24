@@ -12,6 +12,7 @@ export const metadata: Metadata = { title: "Projects" };
 export default async function ProjectsPage() {
   const s = await requireSession();
   const projects = await listProjects(s);
+  const showContracts = projects.some(p => can(s.grants, "budget.view", p.id));
   const canCreate = can(s.grants, "projects.create");
 
   return (
@@ -23,7 +24,7 @@ export default async function ProjectsPage() {
           <div className="overflow-x-auto">
             <table className="w-full min-w-[720px] text-left text-sm">
               <thead className="border-b border-line bg-surface text-xs text-ink-soft">
-                <tr><th className="px-5 py-2.5 font-semibold">Project</th><th className="px-3 py-2.5 font-semibold">Location</th><th className="px-3 py-2.5 font-semibold">Status</th><th className="px-3 py-2.5 font-semibold">Progress</th><th className="px-3 py-2.5 font-semibold">Target end</th><th className="px-5 py-2.5 text-right font-semibold">Contract value</th></tr>
+                <tr><th className="px-5 py-2.5 font-semibold">Project</th><th className="px-3 py-2.5 font-semibold">Location</th><th className="px-3 py-2.5 font-semibold">Status</th><th className="px-3 py-2.5 font-semibold">Progress</th><th className="px-3 py-2.5 font-semibold">Target end</th>{showContracts && <th className="px-5 py-2.5 text-right font-semibold">Contract value</th>}</tr>
               </thead>
               <tbody className="divide-y divide-line">
                 {projects.map((p) => (
@@ -33,7 +34,7 @@ export default async function ProjectsPage() {
                     <td className="px-3 py-3"><StatusPill status={p.status} /></td>
                     <td className="px-3 py-3 text-ink-soft">{p.progressPct}%</td>
                     <td className="px-3 py-3 text-ink-soft">{p.targetEndDate ?? "Not set"}</td>
-                    <td className="px-5 py-3 text-right">{p.contractValuePaise === null ? "Not set" : formatINRCompact(p.contractValuePaise)}</td>
+                    {showContracts && <td className="px-5 py-3 text-right">{!can(s.grants, "budget.view", p.id) ? "Restricted" : p.contractValuePaise === null ? "Not set" : formatINRCompact(p.contractValuePaise)}</td>}
                   </tr>
                 ))}
               </tbody>
@@ -44,7 +45,7 @@ export default async function ProjectsPage() {
       {canCreate && (
         <Panel>
           <h2 className="border-b border-line px-5 py-3 text-base font-semibold text-ink">New project</h2>
-          <NewProjectForm />
+          <NewProjectForm showContract={can(s.grants, "budget.view")} />
         </Panel>
       )}
     </>

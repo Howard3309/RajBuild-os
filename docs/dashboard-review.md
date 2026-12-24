@@ -18,16 +18,25 @@ The dashboard reports all-time amounts for projects where the signed-in user can
 
 Bills include GST and deduct retention and TDS when calculating net amounts. Rejected bills contribute nothing. Orders may overlap bills and are displayed separately. A bill marked paid is an app record, without independent bank reconciliation. Labour, work orders, retention releases, forecasts and profitability are outside this report. Figures refresh on page load and after relevant in-app changes.
 
+## High-priority findings resolved
+
+- Entering a positive contract amount on an unpriced project now creates an initial BOQ when it has no cost heads. The existing allocation is 55% civil, 25% MEP and the remainder finishing. Editing a contract preserves all existing heads and amendments.
+- Reading a contract requires project access and budget.view for that project. BOQ-only readers can see labels. The audit screen uses event metadata so old snapshots do not disclose prices. Use project_register and boq_register for permission-aware reads.
+- Payment requests, BOQ heads and revisions have 25-row pages. Cost heads and revisions have independent page links. Selectors read all options in ordered batches and retain the active company scope.
+
+## Site monitoring
+
+In Dashboard, select a project on the Gantt chart to open its milestones. Managers can add a planned interval, a due date only or an unscheduled milestone. The filled bar indicates reported completion within the planned interval. A due date alone is a diamond. Overdue uses the calendar date in India.
+
+In Site progress, select a project and log a daily report. The optional percentage records the site estimate. Official progress remains a separate project edit. Across the latest 14 reporting days the chart takes the last recorded completion estimate and crew reading per day, and sums concrete, steel and incidents. Enter only the additional material consumption and incidents for each report. Projects without reports display an empty state.
+
 ## Review findings still open
 
 | Priority | Finding and consequence | Evidence and suggested verification |
 | --- | --- | --- |
-| High | A project created without a positive contract value has no baseline BOQ. Setting a value later does not create one. Bills and revisions both need a cost head. | Migration 0006 runs create_project_boq only after insert. In staging create an unpriced project, edit the value and check Budgets. Add an explicit baseline setup action that preserves existing revisions. |
-| High | Contract value appears in the project register and detail view for project viewers, including roles described as having no financial access. | Compare projects/page.tsx and projects/[id]/page.tsx with lib/permissions.ts. Confirm who should see contract values and enforce that policy in data access and UI. |
-| High | The bill and budget registers can omit entries beyond the API response cap. Their visible rows can then disagree with the complete dashboard. | payments/page.tsx and budgets/page.tsx issue single unpaged queries. Test more than one API page in staging, then paginate each register and its project, vendor and BOQ selectors. |
 | Medium | Rejected invoice numbers remain reserved. Corrected submissions with the same vendor, year and number fail. | The vendor_invoice_year index includes rejected rows. Add an audited correction workflow if resubmission is required. |
 | Medium | Several payments can reference the same bank transfer without an allocation total. | Migration 0011 mark_payment_paid records a UTR per bill. Decide how to reconcile batch transfers before adding uniqueness rules. |
-| Medium | A project edit can report success when no row was updated. Activity insert errors are ignored. | projects/actions.ts updateProject checks the update error only. Require a returned row and record activity atomically. |
+| Medium | Project updates and activity inserts are separate. The app now checks the updated row and reports logging errors. | Consider recording project edits and activity in one transaction. |
 | Medium | The accountant description promises owner approval, but the role includes payment approval. The external auditor description promises read-only access but includes document management. | Compare the role descriptions with the grants in lib/permissions.ts. Confirm the operating policy before changing existing roles. |
 | Medium | The live financial table returns one aggregate row per eligible project in a single JSON response. Large portfolios may increase server render time and response size. | Benchmark with representative production-scale project and bill counts before adding server-side project pagination and separate totals. |
 

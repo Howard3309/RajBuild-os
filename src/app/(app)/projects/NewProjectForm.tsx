@@ -6,7 +6,7 @@ import { createProject, type ProjectFormState } from "./actions";
 const input = "w-full rounded-md border border-line bg-white px-3 py-2 text-sm focus:border-navy-700";
 const label = "mb-1 block text-sm font-medium text-ink";
 
-export function NewProjectForm() {
+export function NewProjectForm({ showContract }: { showContract: boolean }) {
   const [state, action, pending] = useActionState<ProjectFormState, FormData>(createProject, undefined);
   return (
     <form action={action} className="grid gap-4 p-5 sm:grid-cols-2">
@@ -23,7 +23,7 @@ export function NewProjectForm() {
         </select></div>
       <div><label htmlFor="startDate" className={label}>Start date</label><input id="startDate" name="startDate" type="date" className={input} /></div>
       <div><label htmlFor="targetEndDate" className={label}>Target end date</label><input id="targetEndDate" name="targetEndDate" type="date" className={input} /></div>
-      <div><label htmlFor="contractValueCrore" className={label}>Contract value (₹ crore)</label><input id="contractValueCrore" name="contractValueCrore" type="number" step="0.01" min="0" className={input} /></div>
+      {showContract && <div><label htmlFor="contractValueCrore" className={label}>Contract value (₹ crore)</label><input id="contractValueCrore" name="contractValueCrore" type="number" step="0.01" min="0" className={input} /><p className="mt-1 text-xs text-ink-soft">A positive value creates the initial BOQ. Later price edits preserve existing budgets.</p></div>}
       <div className="flex items-end">
         <button disabled={pending} className="rounded-md bg-navy-900 px-4 py-2 text-sm font-semibold text-white hover:bg-navy-800 disabled:opacity-60">{pending ? "Creating project" : "Create project"}</button>
       </div>

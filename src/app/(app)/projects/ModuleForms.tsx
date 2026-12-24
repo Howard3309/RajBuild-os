@@ -2,7 +2,7 @@
 
 import { useActionState } from "react";
 import {
-  addMilestone, addProjectDocument, assignProjectTeamMember, updateMilestoneStatus,
+  saveMilestone, addProjectDocument, assignProjectTeamMember,
   type ModuleActionState,
 } from "./module-actions";
 
@@ -18,29 +18,30 @@ function Result({ state }: { state: ModuleActionState }) {
   );
 }
 
-export function MilestoneForm({ projectId }: { projectId: string }) {
-  const [state, action, pending] = useActionState<ModuleActionState, FormData>(addMilestone, undefined);
-  return (
-    <form action={action} className="grid gap-3 p-5 sm:grid-cols-3">
-      <input type="hidden" name="projectId" value={projectId} />
-      <div><label htmlFor="milestone-name" className={label}>Milestone</label><input id="milestone-name" name="name" required placeholder="Tower A structural completion" className={input} /></div>
-      <div><label htmlFor="milestone-due" className={label}>Due date</label><input id="milestone-due" name="dueDate" type="date" className={input} /></div>
-      <div><label htmlFor="milestone-status" className={label}>Status</label><select id="milestone-status" name="status" className={input}><option value="planned">Planned</option><option value="in_progress">In progress</option><option value="completed">Completed</option><option value="blocked">Blocked</option></select></div>
-      <div className="sm:col-span-3"><button disabled={pending} className="rounded-md bg-navy-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">{pending ? "Adding" : "Add milestone"}</button></div>
-      <div className="sm:col-span-3"><Result state={state} /></div>
-    </form>
-  );
-}
+export type Milestone = {
+  id:string; name:string; start_date:string|null; due_date:string|null; status:string; progress_pct:number|null;
+};
 
-export function MilestoneStatusForm({ projectId, milestoneId, status }: { projectId: string; milestoneId: string; status: string }) {
-  const [state, action, pending] = useActionState<ModuleActionState, FormData>(updateMilestoneStatus, undefined);
-  return (
-    <form action={action} className="flex items-center gap-2">
-      <input type="hidden" name="projectId" value={projectId} /><input type="hidden" name="milestoneId" value={milestoneId} />
-      <select name="status" defaultValue={status} className="rounded-md border border-line bg-white px-2 py-1 text-xs"><option value="planned">Planned</option><option value="in_progress">In progress</option><option value="completed">Completed</option><option value="blocked">Blocked</option></select>
-      <button disabled={pending} className="text-xs font-semibold text-navy-700 underline">{pending ? "Saving" : "Save"}</button><Result state={state} />
-    </form>
-  );
+export function MilestoneForm({ projectId, milestone:m }: { projectId:string; milestone?:Milestone }) {
+  const [state, action, pending] = useActionState<ModuleActionState, FormData>(saveMilestone, undefined);
+  return <form action={action} className="grid gap-3 p-5 sm:grid-cols-2">
+    <input type="hidden" name="projectId" value={projectId} />
+    {m && <input type="hidden" name="milestoneId" value={m.id} />}
+    <label className={label+" sm:col-span-2"}>Milestone
+      <input name="name" required defaultValue={m?.name} placeholder="Tower A structural work" className={input} />
+    </label>
+    <label className={label}>Start date<input name="startDate" type="date" defaultValue={m?.start_date ?? ""} className={input} /></label>
+    <label className={label}>Due date<input name="dueDate" type="date" defaultValue={m?.due_date ?? ""} className={input} /></label>
+    <label className={label}>Status<select name="status" defaultValue={m?.status ?? "planned"} className={input}>
+      <option value="planned">Planned</option><option value="in_progress">In progress</option>
+      <option value="completed">Completed</option><option value="blocked">Blocked</option>
+    </select></label>
+    <label className={label}>Complete (%)<input type="number" name="progress" min="0" max="100" defaultValue={m?.progress_pct ?? ""} className={input} /></label>
+    <p className="text-xs text-ink-soft sm:col-span-2">Set both dates for a bar or just a due date for a marker. Completed sets progress to 100%.</p>
+    <div className="sm:col-span-2"><button disabled={pending} className="rounded-md bg-navy-900 px-4 py-2 text-sm font-semibold text-white">
+      {pending ? "Saving" : m ? "Save milestone" : "Add milestone"}</button></div>
+    <div className="sm:col-span-2"><Result state={state} /></div>
+  </form>;
 }
 
 export function DocumentForm({ projectId }: { projectId: string }) {

@@ -1,5 +1,6 @@
 "use server";
 
+import { indiaToday } from "@/lib/schedule";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireSession } from "@/lib/session";
@@ -151,7 +152,8 @@ export async function logDpr(_prev: ActionState, form: FormData): Promise<Action
   const s = await requireSession();
   if (s.mode === "demo") return { error: "Demo mode is read-only." };
   const parsed = z.object({
-    projectId: uuid, reportDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    projectId: uuid, reportDate: z.iso.date().refine(d => d <= indiaToday(), "Report dates cannot be in the future."),
+    siteProgress: z.union([z.literal("").transform(() => null),z.coerce.number().int().min(0).max(100)]).optional(),
     weather: z.enum(["CLEAR","HUMID","LIGHT_RAIN","HEAVY_RAIN"]),
     skilled: z.coerce.number().int().min(0), unskilled: z.coerce.number().int().min(0),
     concrete: z.coerce.number().min(0), steel: z.coerce.number().min(0),
@@ -163,6 +165,7 @@ export async function logDpr(_prev: ActionState, form: FormData): Promise<Action
   const supabase = await createSupabaseServerClient();
   const { error } = await supabase.from("site_dprs").insert({
     company_id: s.company.id, project_id: parsed.data.projectId, report_date: parsed.data.reportDate,
+    site_progress_pct: parsed.data.siteProgress ?? null,
     weather: parsed.data.weather, skilled_labour_count: parsed.data.skilled,
     unskilled_labour_count: parsed.data.unskilled, concrete_poured_cum: parsed.data.concrete,
     steel_consumed_mt: parsed.data.steel, safety_incident_count: parsed.data.incidents,
@@ -170,6 +173,7 @@ export async function logDpr(_prev: ActionState, form: FormData): Promise<Action
   });
   if (error) return { error: "The DPR could not be saved." };
   revalidatePath("/dprs");
+  revalidatePath(`/projects/${parsed.data.projectId}`);
   revalidatePath("/dashboard");
   return { ok: true, message: "Daily progress report logged." };
 }

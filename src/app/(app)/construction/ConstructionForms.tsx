@@ -73,12 +73,13 @@ export function BudgetDecisionForm({id}:{id:string}) {
   return <form action={action} className="flex flex-wrap items-center gap-2"><input type="hidden" name="id" value={id}/><input name="notes" required minLength={4} placeholder="Review note" className={`${input} max-w-64`}/><button name="decision" value="APPROVED" disabled={pending} className="rounded bg-ok px-3 py-1.5 text-xs font-semibold text-white">Approve</button><button name="decision" value="REJECTED" disabled={pending} className="rounded bg-crit px-3 py-1.5 text-xs font-semibold text-white">Reject</button><Result state={state}/></form>;
 }
 
-export function DprForm({projects}:{projects:{id:string;code:string;name:string}[]}) {
+export function DprForm({projects, today}:{today:string;projects:{id:string;code:string;name:string}[]}) {
   const [state,action,pending]=useActionState<ActionState,FormData>(logDpr,undefined);
   return <form action={action} className="grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-4">
     <div className="sm:col-span-2"><label className={label} htmlFor="dpr-project">Project</label><select id="dpr-project" name="projectId" className={input}>{projects.map(p=><option key={p.id} value={p.id}>{p.code} - {p.name}</option>)}</select></div>
-    <div><label className={label} htmlFor="dpr-date">Report date</label><input id="dpr-date" name="reportDate" type="date" required className={input}/></div>
+    <div><label className={label} htmlFor="dpr-date">Report date</label><input id="dpr-date" name="reportDate" type="date" defaultValue={today} max={today} required className={input}/></div>
     <div><label className={label} htmlFor="weather">Weather</label><select id="weather" name="weather" className={input}><option>CLEAR</option><option>HUMID</option><option>LIGHT_RAIN</option><option>HEAVY_RAIN</option></select></div>
+    <div><label className={label} htmlFor="site-progress">Site completion (%)</label><input id="site-progress" name="siteProgress" type="number" min="0" max="100" placeholder="Optional estimate" className={input}/></div>
     <div><label className={label} htmlFor="skilled">Skilled workforce</label><input id="skilled" name="skilled" type="number" min="0" required className={input}/></div>
     <div><label className={label} htmlFor="unskilled">Unskilled workforce</label><input id="unskilled" name="unskilled" type="number" min="0" required className={input}/></div>
     <div><label className={label} htmlFor="concrete">Concrete (m³)</label><input id="concrete" name="concrete" type="number" min="0" step="0.5" required className={input}/></div>

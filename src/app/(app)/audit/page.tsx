@@ -20,8 +20,11 @@ export default async function AuditPage() {
     rows = DEMO_AUDIT;
   } else {
     const supabase = await createSupabaseServerClient();
-    const { data, error } = await supabase.from("audit_logs").select("id, created_at, actor_id, action, table_name").eq("company_id", s.company.id).order("created_at", { ascending: false }).limit(100);
+    const { data, error } = await supabase.rpc("audit_register", { p_company: s.company.id })
+      .select("id, created_at, actor_id, action, table_name")
+      .order("created_at", { ascending: false }).order("id", { ascending: false });
     if (error) throw new Error(`Failed to load audit log: ${error.message}`);
+    if (!Array.isArray(data)) throw new Error("Invalid audit response");
     const actorIds = [...new Set(data.map((r) => r.actor_id).filter((x): x is string => Boolean(x)))];
     const { data: profiles } = actorIds.length ? await supabase.from("profiles").select("id, full_name, email").in("id", actorIds) : { data: [] };
     rows = data.map((r) => {

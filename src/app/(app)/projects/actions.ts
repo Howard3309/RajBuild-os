@@ -34,6 +34,7 @@ export async function createProject(_prev: ProjectFormState, form: FormData): Pr
   if (d.startDate && d.targetEndDate && d.targetEndDate < d.startDate) return { error: "Target end date must be after the start date." };
   if (s.mode === "demo") return { ok: true, message: `Demo only: ${d.code} was validated but not saved.` };
 
+  if (d.contractValueCrore !== null && !can(s.grants, "budget.view")) return { error: "Budget access is required to set a contract value." };
   const supabase = await createSupabaseServerClient();
   const { error } = await supabase.from("projects").insert({
     company_id: s.company.id, code: d.code, name: d.name, location: d.location || null, status: d.status,
@@ -50,6 +51,8 @@ export async function createProject(_prev: ProjectFormState, form: FormData): Pr
   }
   revalidatePath("/projects");
   revalidatePath("/dashboard");
+  revalidatePath("/budgets");
+  revalidatePath("/payments");
   return { ok: true, message: `Project ${d.code} created.` };
 }
 
@@ -65,23 +68,29 @@ export async function updateProject(_prev: ProjectFormState, form: FormData): Pr
   if (d.startDate && d.targetEndDate && d.targetEndDate < d.startDate) return { error: "Target end date must be after the start date." };
 
   const supabase = await createSupabaseServerClient();
+  const changePrice = form.has("contractValueCrore");
+  if (changePrice && !can(s.grants, "budget.view", d.id)) return { error: "Budget access is required to set a contract value." };
   const { error } = await supabase.from("projects").update({
     code: d.code, name: d.name, location: d.location || null, status: d.status, progress_pct: d.progress ?? 0,
     rera_number: d.reraNumber || null, state_code: d.stateCode || null, state_name: d.stateName || null,
     project_type: d.projectType ?? "RESIDENTIAL_HIGHRISE",
     start_date: d.startDate, target_end_date: d.targetEndDate,
-    contract_value_paise: d.contractValueCrore === null ? null : rupees(d.contractValueCrore * 10_000_000),
-  }).eq("id", d.id).eq("company_id", s.company.id);
+    ...(changePrice ? {
+      contract_value_paise: d.contractValueCrore === null ? null : rupees(d.contractValueCrore * 10_000_000),
+    } : {}),
+  }).eq("id", d.id).eq("company_id", s.company.id).select("id").single();
   if (error) {
     if (error.code === "23505") return { error: `A project with code ${d.code} already exists.` };
     return { error: "The project could not be updated." };
   }
-  await supabase.from("project_activity").insert({
+  const { error: logError } = await supabase.from("project_activity").insert({
     company_id: s.company.id, project_id: d.id, actor_id: s.user.id,
     action: "project_updated", summary: `Updated project ${d.code} and set progress to ${d.progress ?? 0}%`,
   });
   revalidatePath("/projects");
   revalidatePath(`/projects/${d.id}`);
   revalidatePath("/dashboard");
-  return { ok: true, message: `Project ${d.code} updated.` };
+  revalidatePath("/budgets");
+  revalidatePath("/payments");
+  return { ok: true, message: logError ? "Project updated. Activity logging failed." : `Project ${d.code} updated.` };
 }

@@ -1,4 +1,5 @@
 import "server-only";
+import { allOptions } from "./pagination";
 import { cache } from "react";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
@@ -34,12 +35,13 @@ export const getSession = cache(async (): Promise<Session | null> => {
   const { data: auth } = await supabase.auth.getUser();
   if (!auth.user) return null;
 
-  const [{ data: profile }, { data: memberships, error: mErr }, { data: projectRoles, error: pErr }] = await Promise.all([
+  const [{ data: profile }, memberships, projectRoles] = await Promise.all([
     supabase.from("profiles").select("full_name, email").eq("id", auth.user.id).maybeSingle(),
-    supabase.from("memberships").select("company_id, companies(name), roles(key)").eq("user_id", auth.user.id).eq("status", "active").order("created_at"),
-    supabase.from("project_members").select("company_id, project_id, roles(key)").eq("user_id", auth.user.id),
+    allOptions((start,end) => supabase.from("memberships").select("company_id, companies(name), roles(key)", {count:"exact"})
+      .eq("user_id", auth.user.id).eq("status", "active").order("created_at").order("company_id").range(start,end)),
+    allOptions((start,end) => supabase.from("project_members").select("company_id, project_id, roles(key)", {count:"exact"})
+      .eq("user_id", auth.user.id).order("project_id").range(start,end)),
   ]);
-  if (mErr || pErr) throw new Error(`Failed to load access grants: ${(mErr ?? pErr)!.message}`);
   if (!memberships?.length) return null;
 
   // Active company: the one in the rb_company cookie if the user belongs to it, otherwise the first membership.
