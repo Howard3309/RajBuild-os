@@ -328,3 +328,49 @@ describe("hosted project setup", () => {
     expect(await rows("select has_table_privilege('anon','public.memberships','SELECT') as read_grants, has_table_privilege('authenticated','public.memberships','TRUNCATE') as truncate_grants, has_function_privilege('authenticated','public.notify_user(uuid,uuid,text,text,text)','EXECUTE') as notify")).toEqual([{read_grants:false, truncate_grants:false, notify:false}]);
   });
 });
+
+describe("stock availability", () => {
+  it("allows exact depletion but rejects excess issues and negative corrections", async () => {
+    await as(ids.ownerA);
+    const [item] = await rows<{id:string}>(`insert into inventory_items
+      (company_id,project_id,sku,name,unit) values ($1,$2,'CEM','Cement','bag') returning id`, [companyA,projA1]);
+    const sql = `insert into stock_movements(company_id,project_id,item_id,actor_id,movement_type,quantity)
+      values ($1,$2,$3,$4,$5,$6)`;
+    const args = [companyA,projA1,item.id,ids.ownerA];
+    await db.query(sql,[...args,"RECEIPT",10]);
+    expect(await fails(sql,[...args,"ISSUE",-11])).toMatch(/Insufficient stock/);
+    await db.query(sql,[...args,"ISSUE",-10]);
+    expect(await fails(sql,[...args,"ADJUSTMENT",-1])).toMatch(/Insufficient stock/);
+    expect(await fails("update stock_movements set quantity=1")).toMatch(/permission denied/);
+  });
+});
+
+describe("invoice integrity", () => {
+  it("scopes numbers by vendor and April year, and verifies deductions and tax", async () => {
+    await as(ids.ownerA);
+    const [vendor] = await rows<{id:string}>(`insert into vendors
+      (company_id,name,trade_category,gstin,state_code,state_name,contractor_type,default_tds_section)
+      values ($1,'Second vendor','Steel','27AABCK1235F1Z1','27','Maharashtra','COMPANY_FIRM','NONE') returning id`, [companyA]);
+    const [first] = await rows<{id:string}>("select id from vendors where company_id=$1 and id<>$2",[companyA,vendor.id]);
+    const [head] = await rows<{id:string}>(`insert into boq_cost_heads
+      (company_id,project_id,cost_code,title,original_budget_paise,revised_budget_paise)
+      values ($1,$2,'TEST-02','Steel',100000,100000) returning id`,[companyA,projA2]);
+    const sql = `insert into payment_requests (
+      company_id,project_id,cost_head_id,submitted_by_user_id,vendor_id,invoice_date,bill_number,
+      work_description,taxable_paise,gst_rate_percent,supply_type,cgst_paise,sgst_paise,igst_paise,
+      total_gst_paise,gross_invoice_paise,tds_section,tds_rate_percent,tds_paise,retention_percent,
+      retention_paise,net_payable_paise)
+      values ($1,$2,$3,$4,$5,$6,$7,'Steel',10000,18,'INTRA_STATE',900,900,0,1800,11800,
+      '194C_COMPANY',2,200,5,500,11100)`;
+    const args = [companyA,projA2,head.id,ids.ownerA];
+    await db.query(sql,[...args,first.id,'2026-03-31','INV-01']);
+    await db.query(sql,[...args,vendor.id,'2026-03-31','INV-01']);
+    await db.query(sql,[...args,vendor.id,'2026-04-01','INV-01']);
+    const duplicate = [...args,vendor.id,'2027-03-31',' inv-01 '];
+    expect(await fails(sql,duplicate)).toMatch(/vendor_invoice_year/);
+    const invalid = [...args,vendor.id,'2026-04-02','INV-02'];
+    expect(await fails(sql.replace("10000,18","10000,12"),invalid)).toMatch(/bill_calculations/);
+    expect(await fails(sql.replace("2,200,5","1,200,5"),invalid)).toMatch(/bill_calculations/);
+    expect(await fails(sql.replace("5,500","6,500"),invalid)).toMatch(/bill_calculations/);
+  });
+});

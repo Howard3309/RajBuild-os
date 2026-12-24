@@ -24,3 +24,8 @@ export function formatINRCompact(p: Paise): string {
   if (r >= LAKH) return `${sign}₹${(r / LAKH).toFixed(1)} L`;
   return `${sign}₹${inr.format(Math.round(r))}`;
 }
+
+export function formatPaymentINR(p: Paise): string {
+  const amount = Math.abs(p);
+  return `${p < 0 ? "-" : ""}₹${inr.format(Math.floor(amount / 100))}.${String(amount % 100).padStart(2, "0")}`;
+}

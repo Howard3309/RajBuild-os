@@ -43,12 +43,13 @@ export async function submitPayment(_prev: ActionState, form: FormData): Promise
   if (s.mode === "demo") return { error: "Demo mode is read-only." };
   const parsed = z.object({
     projectId: uuid, costHeadId: uuid, vendorId: uuid,
+    invoiceDate: z.iso.date(),
     billNumber: z.string().trim().min(3).max(40),
     workDescription: z.string().trim().min(5).max(300),
-    taxableRupees: z.coerce.number().positive().finite(),
+    taxableRupees: z.coerce.number().min(0.01).max(1000000000000).multipleOf(0.01),
     gstRate: z.coerce.number().refine((v) => ALLOWED_GST_RATES.includes(v as GstRatePercent)),
     tdsSection: z.enum(["NONE","194C_INDIVIDUAL","194C_COMPANY","194J_PROFESSIONAL"]),
-    retentionPercent: z.coerce.number().min(0).max(25),
+    retentionPercent: z.coerce.number().min(0).max(25).multipleOf(0.5),
   }).safeParse(Object.fromEntries(form));
   if (!parsed.success) return { error: parsed.error.issues[0].message };
   const d = parsed.data;
@@ -59,7 +60,8 @@ export async function submitPayment(_prev: ActionState, form: FormData): Promise
     supabase.from("boq_cost_heads").select("id").eq("id", d.costHeadId).eq("project_id", d.projectId).eq("company_id", s.company.id).maybeSingle(),
     supabase.from("companies").select("state_code").eq("id", s.company.id).maybeSingle(),
   ]);
-  if (vErr || hErr || cErr || !vendor || !head || !company?.state_code) return { error: "Project, BOQ head or vendor is not available." };
+  if (vErr || hErr || cErr || !vendor || !head || !company) return { error: "Project, BOQ head or vendor is not available." };
+  if (!company.state_code) return { error: "Ask a company manager to set the GST state code on Payments." };
   const tax = calculateConstructionBillTax({
     taxablePaise: rupeesToPaise(d.taxableRupees), gstRatePercent: d.gstRate as GstRatePercent,
     companyStateCode: company.state_code, vendorStateCode: vendor.state_code,
@@ -67,7 +69,7 @@ export async function submitPayment(_prev: ActionState, form: FormData): Promise
   });
   const { error } = await supabase.from("payment_requests").insert({
     company_id: s.company.id, project_id: d.projectId, cost_head_id: d.costHeadId, vendor_id: d.vendorId,
-    bill_number: d.billNumber, work_description: d.workDescription,
+    invoice_date: d.invoiceDate, bill_number: d.billNumber, work_description: d.workDescription,
     taxable_paise: tax.taxablePaise, gst_rate_percent: tax.gstRatePercent, supply_type: tax.supplyType,
     cgst_paise: tax.cgstPaise, sgst_paise: tax.sgstPaise, igst_paise: tax.igstPaise,
     total_gst_paise: tax.totalGstPaise, gross_invoice_paise: tax.grossInvoicePaise,
@@ -75,7 +77,7 @@ export async function submitPayment(_prev: ActionState, form: FormData): Promise
     retention_percent: tax.retentionPercent, retention_paise: tax.retentionPaise,
     net_payable_paise: tax.netPayablePaise, submitted_by_user_id: s.user.id,
   });
-  if (error) return { error: error.code === "23505" ? "This bill number already exists." : "The payment request could not be saved." };
+  if (error) return { error: error.code === "23505" ? "This vendor already has this bill number in that financial year." : "The payment request could not be saved." };
   revalidatePath("/payments");
   revalidatePath("/dashboard");
   return { ok: true, message: "RA bill submitted for approval." };
@@ -169,4 +171,22 @@ export async function logDpr(_prev: ActionState, form: FormData): Promise<Action
   revalidatePath("/dprs");
   revalidatePath("/dashboard");
   return { ok: true, message: "Daily progress report logged." };
+}
+
+export async function setCompanyState(_prev: ActionState, form: FormData): Promise<ActionState> {
+  const s = await requireSession();
+  if (s.mode !== "live" || form.get("companyId") !== s.company.id || !can(s.grants, "company.manage")) {
+    return { error: "You cannot change this company's settings." };
+  }
+  const code = z.string().trim().regex(/^\d{2}$/).safeParse(form.get("stateCode"));
+  if (!code.success) return { error: "Enter a two-digit GST state code." };
+  const client = await createSupabaseServerClient();
+  const { data, error } = await client.from("companies").select("gstin").eq("id", s.company.id).single();
+  if (error) return { error: "Could not load company settings." };
+  if (data.gstin && !data.gstin.startsWith(code.data)) return { error: "State code must match the GSTIN prefix." };
+  const result = await client.from("companies").update({state_code: code.data})
+    .eq("id", s.company.id).is("state_code", null).select("id").single();
+  if (result.error) return { error: "Could not save state code. Refresh and retry." };
+  revalidatePath("/payments");
+  return { ok: true, message: "State code saved." };
 }

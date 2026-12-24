@@ -117,6 +117,7 @@ export async function recordStockMovement(_prev: OperationState, form: FormData)
     movement_type: parsed.data.movementType, quantity,
     reference: parsed.data.reference || null, notes: parsed.data.notes || null, actor_id: s.user.id,
   });
+  if (error?.message.includes("Insufficient stock")) return { error: "Insufficient stock. Check the available balance." };
   if (error) return { error: "The stock movement could not be saved." };
   revalidatePath("/inventory");
   return { ok: true, message: "Stock movement recorded." };

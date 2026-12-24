@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState } from "react";
-import { createVendor, submitPayment, decidePayment, markPaymentPaid, proposeBudgetRevision, decideBudgetRevision, logDpr, type ActionState } from "./actions";
+import { setCompanyState, createVendor, submitPayment, decidePayment, markPaymentPaid, proposeBudgetRevision, decideBudgetRevision, logDpr, type ActionState } from "./actions";
 import { TDS_SECTION_META, ALLOWED_GST_RATES } from "@/lib/finance";
 
 const input = "w-full rounded-md border border-line bg-white px-3 py-2 text-sm";
@@ -32,6 +32,7 @@ export function PaymentForm({projects,vendors,heads}:{projects:{id:string;code:s
     <div><label className={label} htmlFor="pay-project">Project</label><select id="pay-project" name="projectId" required className={input}>{projects.map(p=><option key={p.id} value={p.id}>{p.code} - {p.name}</option>)}</select></div>
     <div><label className={label} htmlFor="pay-head">BOQ cost head</label><select id="pay-head" name="costHeadId" required className={input}>{heads.map(h=><option key={h.id} value={h.id}>{h.cost_code} - {h.title}</option>)}</select></div>
     <div><label className={label} htmlFor="pay-vendor">Vendor</label><select id="pay-vendor" name="vendorId" required className={input}>{vendors.map(v=><option key={v.id} value={v.id}>{v.name}</option>)}</select></div>
+    <div><label className={label} htmlFor="invoice-date">Invoice date</label><input id="invoice-date" name="invoiceDate" type="date" required className={input}/></div>
     <div><label className={label} htmlFor="bill-no">Bill number</label><input id="bill-no" name="billNumber" required className={input}/></div>
     <div className="sm:col-span-2"><label className={label} htmlFor="work">Work description</label><input id="work" name="workDescription" required className={input}/></div>
     <div><label className={label} htmlFor="taxable">Taxable amount (₹)</label><input id="taxable" name="taxableRupees" type="number" min="0.01" step="0.01" required className={input}/></div>
@@ -84,5 +85,16 @@ export function DprForm({projects}:{projects:{id:string;code:string;name:string}
     <div className="sm:col-span-2 lg:col-span-3"><label className={label} htmlFor="summary">Milestone summary</label><input id="summary" name="summary" required minLength={8} className={input}/></div>
     <div className="flex items-end"><button disabled={pending} className="rounded-md bg-navy-900 px-4 py-2 text-sm font-semibold text-white">{pending?"Saving":"Log DPR"}</button></div>
     <div className="sm:col-span-2 lg:col-span-4"><Result state={state}/></div>
+  </form>;
+}
+
+export function StateCodeForm({companyId}: {companyId: string}) {
+  const [state, action, pending] = useActionState(setCompanyState, undefined);
+  return <form action={action} className="space-y-3 p-5">
+    <input type="hidden" name="companyId" value={companyId}/>
+    <label className={label} htmlFor="company-state">Set the company GST state code to enable billing</label>
+    <input className={input} id="company-state" name="stateCode" pattern="[0-9]{2}" required/>
+    <button className="rounded bg-navy-700 px-4 py-2 text-white" disabled={pending}>Save state code</button>
+    <Result state={state}/>
   </form>;
 }
