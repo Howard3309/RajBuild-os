@@ -12,6 +12,8 @@ import { DEMO_PROJECTS } from "@/lib/demo-data";
 import { DemoNotice, EmptyState, PageHeader, Panel, StatusPill } from "@/components/ui";
 import { ProjectEditForm } from "../ProjectEditForm";
 import { DocumentForm, MilestoneForm, type Milestone, TeamAssignmentForm } from "../ModuleForms";
+import { TaskPlanning, type ProjectTask, type TaskProposal } from "../TaskPlanning";
+import { parseScheduleChanges, type TaskDependency } from "@/lib/task-schedule";
 
 export default async function ProjectDetailPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -30,10 +32,13 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
   let activity: { id: number; action: string; summary: string; created_at: string }[] = [];
   let team: { user_id: string; roles: { key: string } | { key: string }[] | null }[] = [];
   let members: { id: string; name: string; email: string }[] = [];
+  let tasks: ProjectTask[] = [];
+  let dependencies: TaskDependency[] = [];
+  let proposals: TaskProposal[] = [];
 
   if (s.mode === "live") {
     const supabase = await createSupabaseServerClient();
-    const [m, d, a, tm, ms] = await Promise.all([
+    const [m, d, a, tm, ms, ts, td, sp] = await Promise.all([
       allOptions((start,end) => supabase.from("project_milestones")
         .select("id,name,start_date,due_date,status,progress_pct", {count:"exact"}).eq("project_id",id)
         .eq("company_id",s.company.id).order("sort_order").order("start_date").order("due_date").order("id").range(start,end)),
@@ -41,8 +46,17 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
       supabase.from("project_activity").select("id, action, summary, created_at").eq("project_id", id).eq("company_id", s.company.id).order("created_at", { ascending: false }).limit(50),
       supabase.from("project_members").select("user_id, roles(key)").eq("project_id", id).eq("company_id", s.company.id),
       supabase.from("memberships").select("user_id").eq("company_id", s.company.id).eq("status", "active"),
+      supabase.from("project_tasks").select("id,parent_task_id,title,description,owner_user_id,start_date,end_date,status,progress_pct")
+        .eq("project_id", id).eq("company_id", s.company.id).order("start_date").order("id"),
+      supabase.from("task_dependencies").select("task_id,depends_on_task_id")
+        .eq("project_id", id).eq("company_id", s.company.id),
+      supabase.from("task_schedule_proposals")
+        .select("id,source_task_id,submitted_by,proposed_finish,reason,changes,status,decision_notes")
+        .eq("project_id", id).eq("company_id", s.company.id).order("created_at", { ascending: false }),
     ]);
-    if (d.error || a.error || tm.error || ms.error) throw new Error("Project details could not be loaded.");
+    if (d.error || a.error || tm.error || ms.error || ts.error || td.error || sp.error) {
+      throw new Error("Project details could not be loaded.");
+    }
     milestones = m;
     documents = d.data ?? [];
     activity = a.data ?? [];
@@ -56,6 +70,12 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
       const profile = (profiles ?? []).find((p) => p.id === row.user_id);
       return { id: row.user_id, name: profile?.full_name ?? "", email: profile?.email ?? "" };
     });
+    tasks = ts.data ?? [];
+    dependencies = td.data ?? [];
+    proposals = (sp.data ?? []).map((proposal) => ({
+      ...proposal,
+      changes: parseScheduleChanges(proposal.changes),
+    }));
   }
 
   const demo = s.mode === "demo" ? DEMO_PROJECTS.find((p) => p.id === id) : null;
@@ -90,6 +110,20 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
         {s.mode==="live" && can(s.grants,"sitereports.submit",id) &&
           <SiteActivity companyId={s.company.id} projectId={id} official={project.progressPct} />}
       </div>
+      {s.mode === "live" && <TaskPlanning
+        projectId={id}
+        tasks={tasks}
+        dependencies={dependencies}
+        proposals={proposals}
+        members={members}
+        today={indiaToday()}
+        canManage={can(s.grants, "tasks.manage", id)}
+        canPropose={s.grants.some((grant) => grant.roleKey === "project_manager"
+          && (grant.projectId === null || grant.projectId === id))
+          && !s.grants.some((grant) => grant.projectId === null && grant.roleKey === "owner")
+          && can(s.grants, "projects.manage", id)}
+        isOwner={s.grants.some((grant) => grant.projectId === null && grant.roleKey === "owner")}
+      />}
       <div className="mt-6 grid gap-6 lg:grid-cols-2">
         {canManage && <Panel>
           <h2 className="border-b border-line px-5 py-3 text-base font-semibold text-ink">Manage milestones</h2>

@@ -30,6 +30,12 @@ In Dashboard, select a project on the Gantt chart to open its milestones. Manage
 
 In Site progress, select a project and log a daily report. The optional percentage records the site estimate. Official progress remains a separate project edit. Across the latest 14 reporting days the chart takes the last recorded completion estimate and crew reading per day, and sums concrete, steel and incidents. Enter only the additional material consumption and incidents for each report. Projects without reports display an empty state.
 
+## Tasks and schedule approvals
+
+On a live project detail page, users with task-management access can create top-level tasks and one level of subtasks, assign an active company member, set dates, and record status and progress. A parent task's progress is the duration-weighted average of its direct subtasks, using inclusive calendar-day durations; its status rolls up from those subtasks.
+
+Task dependencies require the dependent task to start on a later calendar date than its predecessor's finish. The database rejects dependency loops. Project managers can preview a revised finish date before submitting a proposal. The preview shifts dependent tasks only when their existing date gap is insufficient, preserves their calendar-day durations, and propagates through downstream dependencies. A company owner must approve or reject the proposal. Approval rechecks the snapshots and dependencies, updates all dates in one transaction, and writes audit records. This version does not model working-day calendars, crew constraints or deadline-preserving compression.
+
 ## Review findings still open
 
 | Priority | Finding and consequence | Evidence and suggested verification |
@@ -50,6 +56,6 @@ In Site progress, select a project and log a daily report. The optional percenta
 
 ## Verification and limits
 
-The local database tests apply the migrations to PGlite with simulated Supabase roles. Tests cover project and company visibility, mixed bill states, multiple BOQ heads, order permissions, overrun flags, very large amounts and server-rendered error states. Production aggregate counts at review time showed two projects, both with matching BOQ totals, zero bills and zero purchase orders. No business records were created for this review.
+The local database tests apply the migrations to PGlite with simulated Supabase roles. Tests cover project and company visibility, task hierarchy and weighted progress, dependency loops and ordering, project-manager proposal submission, owner-only decisions, atomic schedule changes, mixed bill states, multiple BOQ heads, order permissions, overrun flags, very large amounts and server-rendered error states. Production aggregate counts at review time showed two projects, both with matching BOQ totals, zero bills and zero purchase orders. No business records were created for this review.
 
-Before relying on this as a financial control, test in a signed-in staging browser. Compare a pending, approved, paid and rejected bill against the register, issue an order, approve a revision, switch company and repeat as an accountant and a site engineer. Check narrow screens, concurrent approvals, stale tabs and transfer reconciliation. No authenticated production transaction, mobile browser, concurrency or load test was performed.
+Before relying on this as a financial or schedule control, test in a signed-in staging browser. Compare a pending, approved, paid and rejected bill against the register, issue an order, approve a revision, create a task chain, preview a delay, and approve/reject it as the correct roles. Switch company and repeat as an accountant and a site engineer. Check narrow screens, concurrent approvals, stale tabs and transfer reconciliation. No authenticated production transaction, mobile browser, concurrency or load test was performed.

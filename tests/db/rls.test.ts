@@ -50,6 +50,13 @@ async function fails(sql: string, params: unknown[] = []) {
   try { await db.query(sql, params); } catch (e) { return String((e as Error).message); }
   return null;
 }
+async function failsInTransaction(sql: string, params: unknown[] = []) {
+  await db.exec("savepoint expected_failure");
+  const error = await fails(sql, params);
+  await db.exec("rollback to savepoint expected_failure");
+  await db.exec("release savepoint expected_failure");
+  return error;
+}
 
 beforeAll(async () => {
   db = new PGlite();
@@ -342,6 +349,146 @@ describe("stock availability", () => {
     await db.query(sql,[...args,"ISSUE",-10]);
     expect(await fails(sql,[...args,"ADJUSTMENT",-1])).toMatch(/Insufficient stock/);
     expect(await fails("update stock_movements set quantity=1")).toMatch(/permission denied/);
+  });
+});
+
+describe("task planning and schedule approvals", () => {
+  it("limits hierarchy to two levels and rolls parent progress up by subtask duration", async () => {
+    await as(ids.ownerA);
+    await db.exec("begin");
+    try {
+      const [parent] = await rows<{ id: string }>(`insert into project_tasks
+        (company_id,project_id,title,owner_user_id,start_date,end_date,created_by)
+        values ($1,$2,'Structure',$3,'2027-01-01','2027-01-20',$3) returning id`, [companyA, projA1, ids.ownerA]);
+      await db.query(`insert into project_tasks
+        (company_id,project_id,parent_task_id,title,owner_user_id,start_date,end_date,status,progress_pct,created_by)
+        values ($1,$2,$3,'Short completed task',$4,'2027-01-01','2027-01-02','completed',100,$4),
+          ($1,$2,$3,'Long planned task',$4,'2027-01-03','2027-01-08','planned',0,$4)`,
+      [companyA, projA1, parent.id, ids.ownerA]);
+      expect(await rows("select progress_pct,status from project_tasks where id=$1", [parent.id]))
+        .toEqual([{ progress_pct: 25, status: "in_progress" }]);
+      const [child] = await rows<{ id: string }>("select id from project_tasks where parent_task_id=$1 limit 1", [parent.id]);
+      expect(await failsInTransaction(`insert into project_tasks
+        (company_id,project_id,parent_task_id,title,owner_user_id,start_date,end_date,created_by)
+        values ($1,$2,$3,'Nested child',$4,'2027-01-01','2027-01-01',$4)`,
+      [companyA, projA1, child.id, ids.ownerA])).toMatch(/row-level security|Subtasks cannot have subtasks/);
+    } finally {
+      await db.exec("rollback");
+    }
+  });
+
+  it("rejects dependency cycles and dependencies that start before predecessor completion", async () => {
+    await as(ids.ownerA);
+    await db.exec("begin");
+    try {
+      const [first, second, third, invalid] = await rows<{ id: string }>(`insert into project_tasks
+        (company_id,project_id,title,owner_user_id,start_date,end_date,created_by)
+        values ($1,$2,'Dependency A',$3,'2027-02-01','2027-02-03',$3),
+          ($1,$2,'Dependency B',$3,'2027-02-04','2027-02-06',$3),
+          ($1,$2,'Dependency C',$3,'2027-02-07','2027-02-09',$3),
+          ($1,$2,'Overlapping task',$3,'2027-02-06','2027-02-09',$3) returning id`,
+      [companyA, projA1, ids.ownerA]);
+      await db.query(`insert into task_dependencies(company_id,project_id,task_id,depends_on_task_id,created_by)
+        values ($1,$2,$3,$4,$5)`, [companyA, projA1, second.id, first.id, ids.ownerA]);
+      expect(await failsInTransaction(`insert into task_dependencies(company_id,project_id,task_id,depends_on_task_id,created_by)
+        values ($1,$2,$3,$4,$5)`, [companyA, projA1, first.id, second.id, ids.ownerA])).toMatch(/cycle/);
+      expect(await failsInTransaction(`insert into task_dependencies(company_id,project_id,task_id,depends_on_task_id,created_by)
+        values ($1,$2,$3,$4,$5)`, [companyA, projA1, invalid.id, second.id, ids.ownerA])).toMatch(/must start after/);
+      expect(await failsInTransaction(`insert into task_dependencies(company_id,project_id,task_id,depends_on_task_id,created_by)
+        values ($1,$2,$3,$4,$5)`, [companyA, projA1, third.id, second.id, ids.ownerA])).toBeNull();
+    } finally {
+      await db.exec("rollback");
+    }
+  });
+
+  it("only a project manager can submit and only a company owner can atomically approve dates", async () => {
+    await as(ids.ownerA);
+    await db.exec("begin");
+    try {
+      await db.query("insert into project_members(company_id,project_id,user_id,role_id) values ($1,$2,$3,$4)",
+        [companyA, projA1, ids.adminA, role.project_manager]);
+      const [first, second] = await rows<{ id: string }>(`insert into project_tasks
+        (company_id,project_id,title,owner_user_id,start_date,end_date,created_by)
+        values ($1,$2,'Proposal source',$3,'2027-03-01','2027-03-03',$3),
+          ($1,$2,'Proposal dependent',$3,'2027-03-04','2027-03-06',$3) returning id`,
+      [companyA, projA1, ids.ownerA]);
+      await db.query(`insert into task_dependencies(company_id,project_id,task_id,depends_on_task_id,created_by)
+        values ($1,$2,$3,$4,$5)`, [companyA, projA1, second.id, first.id, ids.ownerA]);
+      expect(await failsInTransaction("update project_tasks set end_date='2027-03-05' where id=$1", [first.id])).toMatch(/permission denied/);
+
+      const changes = [
+        { task_id: first.id, old_start: "2027-03-01", old_end: "2027-03-03", new_start: "2027-03-01", new_end: "2027-03-05" },
+        { task_id: second.id, old_start: "2027-03-04", old_end: "2027-03-06", new_start: "2027-03-06", new_end: "2027-03-08" },
+      ];
+      await as(ids.adminA);
+      await db.query(`insert into task_schedule_proposals
+        (company_id,project_id,submitted_by,source_task_id,proposed_finish,reason,changes)
+        values ($1,$2,$3,$4,'2027-03-05','Supplier delay',$5)`,
+      [companyA, projA1, ids.adminA, first.id, JSON.stringify(changes)]);
+      const [proposal] = await rows<{ id: string }>("select id from task_schedule_proposals where source_task_id=$1", [first.id]);
+      await as(ids.engA);
+      expect(await failsInTransaction(`insert into task_schedule_proposals
+        (company_id,project_id,submitted_by,source_task_id,proposed_finish,reason,changes)
+        values ($1,$2,$3,$4,'2027-03-07','Engineer delay',$5)`,
+      [companyA, projA1, ids.engA, second.id, JSON.stringify([
+        { task_id: second.id, old_start: "2027-03-04", old_end: "2027-03-06", new_start: "2027-03-04", new_end: "2027-03-07" },
+      ])])).toMatch(/row-level security/);
+      await as(ids.adminA);
+      expect(await failsInTransaction("select decide_task_schedule_proposal($1,'approved','')", [proposal.id])).toMatch(/Only a company owner/);
+      await as(ids.ownerA);
+      await db.query("select decide_task_schedule_proposal($1,'approved','Approved')", [proposal.id]);
+      expect(await rows("select start_date::text,end_date::text from project_tasks where id in ($1,$2) order by start_date",
+        [first.id, second.id])).toEqual([
+        { start_date: "2027-03-01", end_date: "2027-03-05" },
+        { start_date: "2027-03-06", end_date: "2027-03-08" },
+      ]);
+      expect((await rows("select action from audit_logs where table_name='task_schedule_proposals' and record_id=$1", [proposal.id]))
+        .some((row) => (row as { action: string }).action === "schedule_approved")).toBe(true);
+
+      const [late, downstream] = await rows<{ id: string }>(`insert into project_tasks
+        (company_id,project_id,title,owner_user_id,start_date,end_date,created_by)
+        values ($1,$2,'Atomic source',$3,'2027-04-01','2027-04-03',$3),
+          ($1,$2,'Atomic dependent',$3,'2027-04-04','2027-04-06',$3) returning id`,
+      [companyA, projA1, ids.ownerA]);
+      await db.query(`insert into task_dependencies(company_id,project_id,task_id,depends_on_task_id,created_by)
+        values ($1,$2,$3,$4,$5)`, [companyA, projA1, downstream.id, late.id, ids.ownerA]);
+      await as(ids.adminA);
+      await db.query(`insert into task_schedule_proposals
+        (company_id,project_id,submitted_by,source_task_id,proposed_finish,reason,changes)
+        values ($1,$2,$3,$4,'2027-04-05','Late delivery',$5)`,
+      [companyA, projA1, ids.adminA, late.id, JSON.stringify([
+        { task_id: late.id, old_start: "2027-04-01", old_end: "2027-04-03", new_start: "2027-04-01", new_end: "2027-04-05" },
+      ])]);
+      const [invalidProposal] = await rows<{ id: string }>("select id from task_schedule_proposals where source_task_id=$1", [late.id]);
+      await as(ids.ownerA);
+      expect(await failsInTransaction("select decide_task_schedule_proposal($1,'approved','')", [invalidProposal.id]))
+        .toMatch(/violate a task dependency/);
+      expect(await rows("select end_date::text from project_tasks where id=$1", [late.id]))
+        .toEqual([{ end_date: "2027-04-03" }]);
+      expect(await rows("select status from task_schedule_proposals where id=$1", [invalidProposal.id]))
+        .toEqual([{ status: "pending" }]);
+
+      const [rejectedTask] = await rows<{ id: string }>(`insert into project_tasks
+        (company_id,project_id,title,owner_user_id,start_date,end_date,created_by)
+        values ($1,$2,'Rejected proposal task',$3,'2027-05-01','2027-05-03',$3) returning id`,
+      [companyA, projA1, ids.ownerA]);
+      await as(ids.adminA);
+      await db.query(`insert into task_schedule_proposals
+        (company_id,project_id,submitted_by,source_task_id,proposed_finish,reason,changes)
+        values ($1,$2,$3,$4,'2027-05-05','Crew unavailable',$5)`,
+      [companyA, projA1, ids.adminA, rejectedTask.id, JSON.stringify([
+        { task_id: rejectedTask.id, old_start: "2027-05-01", old_end: "2027-05-03", new_start: "2027-05-01", new_end: "2027-05-05" },
+      ])]);
+      const [rejectedProposal] = await rows<{ id: string }>("select id from task_schedule_proposals where source_task_id=$1", [rejectedTask.id]);
+      await as(ids.ownerA);
+      await db.query("select decide_task_schedule_proposal($1,'rejected','Keep the original plan')", [rejectedProposal.id]);
+      expect(await rows("select end_date::text from project_tasks where id=$1", [rejectedTask.id]))
+        .toEqual([{ end_date: "2027-05-03" }]);
+      expect(await rows("select status from task_schedule_proposals where id=$1", [rejectedProposal.id]))
+        .toEqual([{ status: "rejected" }]);
+    } finally {
+      await db.exec("rollback");
+    }
   });
 });
 
