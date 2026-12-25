@@ -53,3 +53,20 @@ describe("schedule proposals", () => {
     expect(parseScheduleChanges(null)).toEqual([]);
   });
 });
+
+describe("subtasks and compression", () => {
+  it("pushes work that depends on a parent when a subtask slips", () => {
+    const result = calculateScheduleProposal([
+      { id: "p", start_date: "2027-01-01", end_date: "2027-01-10" },
+      { id: "s", parent_task_id: "p", start_date: "2027-01-01", end_date: "2027-01-10" },
+      { id: "n", start_date: "2027-01-11", end_date: "2027-01-20" },
+    ], [{ task_id: "n", depends_on_task_id: "p" }], "s", "2027-01-15");
+    expect(result.ok && result.changes.map((c) => [c.task_id, c.new_start])).toEqual([["s", "2027-01-01"], ["n", "2027-01-16"]]);
+  });
+  it("compresses later tasks in proportion to hold the finish", () => {
+    const result = calculateScheduleProposal(tasks, dependencies, "a", "2027-01-14", "compress");
+    expect(result.ok && result.changes.map((c) => [c.new_start, c.new_end])).toEqual([
+      ["2027-01-01", "2027-01-14"], ["2027-01-15", "2027-01-31"], ["2027-02-01", "2027-02-09"],
+    ]);
+  });
+});

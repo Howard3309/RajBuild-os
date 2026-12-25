@@ -3,7 +3,7 @@
 import { useState, useActionState } from "react";
 import { Gantt } from "@/components/Gantt";
 import { isOverdue } from "@/lib/schedule";
-import { calculateScheduleProposal, type ScheduleChange, type ScheduledTask, type TaskDependency } from "@/lib/task-schedule";
+import { calculateScheduleProposal, type ScheduleChange, type ScheduleMode, type ScheduledTask, type TaskDependency } from "@/lib/task-schedule";
 import {
   addTaskDependency, createProjectTask, decideScheduleProposal, submitScheduleProposal, updateProjectTask,
   type TaskActionState,
@@ -27,6 +27,7 @@ export type TaskProposal = {
   submitted_by: string;
   proposed_finish: string;
   reason: string;
+  mode: string;
   changes: ScheduleChange[];
   status: string;
   decision_notes: string | null;
@@ -179,7 +180,8 @@ function ScheduleProposalForm({ task, tasks, dependencies, projectId, today }: {
     status: task.status, progress: task.progress_pct,
   }, today);
   const [finish, setFinish] = useState(overdue ? today : task.end_date);
-  const preview = calculateScheduleProposal(tasks, dependencies, task.id, finish);
+  const [mode, setMode] = useState<ScheduleMode>("shift");
+  const preview = calculateScheduleProposal(tasks, dependencies, task.id, finish, mode);
   return <details className="border-t border-line">
     <summary className="cursor-pointer px-4 py-3 text-sm font-medium text-navy-700">
       {overdue ? "Overdue - propose revised finish" : "Propose revised finish"}
@@ -190,6 +192,12 @@ function ScheduleProposalForm({ task, tasks, dependencies, projectId, today }: {
       <label className={label}>Proposed finish date
         <input name="proposedFinish" type="date" required min={task.start_date} value={finish}
           onChange={(event) => setFinish(event.target.value)} className={input} />
+      </label>
+      <label className={label}>Method
+        <select name="mode" value={mode} onChange={(event) => setMode(event.target.value as ScheduleMode)} className={input}>
+          <option value="shift">Shift later tasks (keep durations)</option>
+          <option value="compress">Compress later tasks (try to hold the finish)</option>
+        </select>
       </label>
       <label className={label}>Reason
         <textarea name="reason" required minLength={4} maxLength={500} rows={2}
@@ -221,7 +229,7 @@ function ProposalDecisionForm({ proposal, projectId }: { proposal: TaskProposal;
   </form>;
 }
 
-export function TaskPlanning({ projectId, tasks, dependencies, proposals, members, today, canManage, canPropose, isOwner }: {
+export function TaskPlanning({ projectId, tasks, dependencies, proposals, members, today, canManage, canUpdate, canPropose, isOwner }: {
   projectId: string;
   tasks: ProjectTask[];
   dependencies: TaskDependency[];
@@ -229,6 +237,7 @@ export function TaskPlanning({ projectId, tasks, dependencies, proposals, member
   members: { id: string; name: string; email: string }[];
   today: string;
   canManage: boolean;
+  canUpdate: boolean;
   canPropose: boolean;
   isOwner: boolean;
 }) {
@@ -275,11 +284,11 @@ export function TaskPlanning({ projectId, tasks, dependencies, proposals, member
               </div>
               <p className="text-sm capitalize text-ink-soft">{task.status.replaceAll("_", " ")} · {task.progress_pct}%</p>
             </div>
-            {canManage && <details className="border-t border-line">
+            {canUpdate && <details className="border-t border-line">
               <summary className="cursor-pointer px-5 py-2 text-sm text-navy-700">Edit task</summary>
               <TaskEditForm task={task} projectId={projectId} members={members} hasChildren={hasChildren} />
             </details>}
-            {canPropose && <ScheduleProposalForm
+            {canPropose && !hasChildren && task.status !== "completed" && <ScheduleProposalForm
               task={task} tasks={tasks} dependencies={dependencies} projectId={projectId} today={today} />}
           </li>;
         })}
@@ -294,7 +303,7 @@ export function TaskPlanning({ projectId, tasks, dependencies, proposals, member
       {proposals.length === 0 ? <p className="px-5 pb-5 text-sm text-ink-soft">No schedule proposals.</p> : <ul className="divide-y divide-line">
         {proposals.map((proposal) => <li key={proposal.id} className="space-y-3 px-5 py-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <div><p className="font-medium">{taskNames.get(proposal.source_task_id) ?? "Task"} · finish {proposal.proposed_finish}</p>
+            <div><p className="font-medium">{taskNames.get(proposal.source_task_id) ?? "Task"} · finish {proposal.proposed_finish} · {proposal.mode}</p>
               <p className="text-sm text-ink-soft">{proposal.reason}</p></div>
             <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${proposal.status === "pending" ? "bg-warn-bg text-warn" : proposal.status === "approved" ? "bg-ok-bg text-ok" : "bg-surface text-ink-soft"}`}>
               {proposal.status}

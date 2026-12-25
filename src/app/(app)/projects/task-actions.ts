@@ -22,6 +22,8 @@ const taskFields = z.object({
 });
 
 function scheduleError(message: string) {
+  if (message.includes("earlier tasks")) return "Finish the earlier tasks first.";
+  if (message.includes("break a dependency")) return "Those dates would break a dependency on the parent task.";
   if (message.includes("cycle")) return "That dependency would create a loop.";
   if (message.includes("start after its predecessor")) return "The task must start after its predecessor finishes.";
   return "The task could not be saved. Check your project access and try again.";
@@ -33,7 +35,7 @@ export async function createProjectTask(_prev: TaskActionState, form: FormData):
   const parsed = taskFields.safeParse(Object.fromEntries(form));
   if (!parsed.success) return { error: parsed.error.issues[0].message };
   const task = parsed.data;
-  if (!can(session.grants, "tasks.manage", task.projectId)) return { error: "You cannot manage tasks for this project." };
+  if (!can(session.grants, "projects.manage", task.projectId)) return { error: "You cannot manage tasks for this project." };
   if (task.endDate < task.startDate) return { error: "Finish date must be on or after the start date." };
 
   const db = await createSupabaseServerClient();
@@ -99,7 +101,7 @@ export async function addTaskDependency(_prev: TaskActionState, form: FormData):
   }).safeParse(Object.fromEntries(form));
   if (!parsed.success) return { error: parsed.error.issues[0].message };
   const { projectId, taskId, predecessorId } = parsed.data;
-  if (!can(session.grants, "tasks.manage", projectId)) return { error: "You cannot manage tasks for this project." };
+  if (!can(session.grants, "projects.manage", projectId)) return { error: "You cannot manage tasks for this project." };
 
   const db = await createSupabaseServerClient();
   const { error } = await db.from("task_dependencies").insert({
@@ -121,10 +123,11 @@ export async function submitScheduleProposal(_prev: TaskActionState, form: FormD
     projectId: uuid,
     taskId: uuid,
     proposedFinish: date,
+    mode: z.enum(["shift", "compress"]),
     reason: z.string().trim().min(4).max(500),
   }).safeParse(Object.fromEntries(form));
   if (!parsed.success) return { error: parsed.error.issues[0].message };
-  const { projectId, taskId, proposedFinish, reason } = parsed.data;
+  const { projectId, taskId, proposedFinish, reason, mode } = parsed.data;
   const isProjectManager = session.grants.some((grant) => grant.roleKey === "project_manager"
     && (grant.projectId === null || grant.projectId === projectId));
   const isOwner = session.grants.some((grant) => grant.projectId === null && grant.roleKey === "owner");
@@ -134,11 +137,11 @@ export async function submitScheduleProposal(_prev: TaskActionState, form: FormD
 
   const db = await createSupabaseServerClient();
   const [tasks, dependencies] = await Promise.all([
-    db.from("project_tasks").select("id,start_date,end_date").eq("company_id", session.company.id).eq("project_id", projectId),
+    db.from("project_tasks").select("id,parent_task_id,status,start_date,end_date").eq("company_id", session.company.id).eq("project_id", projectId),
     db.from("task_dependencies").select("task_id,depends_on_task_id").eq("company_id", session.company.id).eq("project_id", projectId),
   ]);
   if (tasks.error || dependencies.error) return { error: "The project schedule could not be loaded." };
-  const result = calculateScheduleProposal(tasks.data ?? [], dependencies.data ?? [], taskId, proposedFinish);
+  const result = calculateScheduleProposal(tasks.data ?? [], dependencies.data ?? [], taskId, proposedFinish, mode);
   if (!result.ok) return { error: result.error };
   const { error } = await db.from("task_schedule_proposals").insert({
     company_id: session.company.id,
@@ -147,6 +150,7 @@ export async function submitScheduleProposal(_prev: TaskActionState, form: FormD
     source_task_id: taskId,
     proposed_finish: proposedFinish,
     reason,
+    mode,
     changes: result.changes,
   });
   if (error) return { error: error.code === "23505"
