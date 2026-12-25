@@ -5,7 +5,7 @@ import { Gantt } from "@/components/Gantt";
 import { isOverdue } from "@/lib/schedule";
 import { calculateScheduleProposal, type ScheduleChange, type ScheduleMode, type ScheduledTask, type TaskDependency } from "@/lib/task-schedule";
 import {
-  addTaskDependency, createProjectTask, decideScheduleProposal, submitScheduleProposal, updateProjectTask,
+  addTaskDependency, correctTaskDates, deleteProjectTask, removeTaskDependency, setTaskMilestone, createProjectTask, decideScheduleProposal, submitScheduleProposal, updateProjectTask,
   type TaskActionState,
 } from "./task-actions";
 
@@ -17,6 +17,7 @@ export type ProjectTask = ScheduledTask & {
   title: string;
   description: string | null;
   owner_user_id: string;
+  milestone_id: string | null;
   status: string;
   progress_pct: number;
 };
@@ -149,6 +150,20 @@ function DependencyForm({ projectId, tasks, dependencies }: {
   </form>;
 }
 
+type Action = (prev: TaskActionState, form: FormData) => Promise<TaskActionState>;
+
+function SmallForm({ action, projectId, children, className = "flex flex-wrap items-end gap-3 px-4 pb-3" }:
+  { action: Action; projectId: string; children: React.ReactNode; className?: string }) {
+  const [state, submit, pending] = useActionState<TaskActionState, FormData>(action, undefined);
+  return <form action={submit}>
+    <input type="hidden" name="projectId" value={projectId} />
+    <fieldset disabled={pending} className={className}>{children}</fieldset>
+    <div className="px-4"><ActionResult state={state} /></div>
+  </form>;
+}
+
+const smallButton = "rounded-md border border-line px-3 py-2 text-sm font-semibold text-ink";
+
 function ChangePreview({ changes, tasks }: { changes: ScheduleChange[]; tasks: ProjectTask[] }) {
   const names = new Map(tasks.map((task) => [task.id, task.title]));
   return <div className="overflow-x-auto rounded border border-line">
@@ -229,7 +244,7 @@ function ProposalDecisionForm({ proposal, projectId }: { proposal: TaskProposal;
   </form>;
 }
 
-export function TaskPlanning({ projectId, tasks, dependencies, proposals, members, today, canManage, canUpdate, canPropose, isOwner }: {
+export function TaskPlanning({ projectId, tasks, dependencies, proposals, members, today, canManage, canUpdate, canPropose, isOwner, milestones }: {
   projectId: string;
   tasks: ProjectTask[];
   dependencies: TaskDependency[];
@@ -240,6 +255,7 @@ export function TaskPlanning({ projectId, tasks, dependencies, proposals, member
   canUpdate: boolean;
   canPropose: boolean;
   isOwner: boolean;
+  milestones: { id: string; name: string }[];
 }) {
   const childCounts = new Map<string, number>();
   for (const task of tasks) if (task.parent_task_id) childCounts.set(task.parent_task_id, (childCounts.get(task.parent_task_id) ?? 0) + 1);
@@ -288,11 +304,42 @@ export function TaskPlanning({ projectId, tasks, dependencies, proposals, member
               <summary className="cursor-pointer px-5 py-2 text-sm text-navy-700">Edit task</summary>
               <TaskEditForm task={task} projectId={projectId} members={members} hasChildren={hasChildren} />
             </details>}
+            {canManage && <details className="border-t border-line">
+              <summary className="cursor-pointer px-5 py-2 text-sm text-navy-700">Milestone, dates and delete</summary>
+              <SmallForm key={task.milestone_id} action={setTaskMilestone} projectId={projectId}>
+                <input type="hidden" name="taskId" value={task.id} />
+                <label className={label}>Counts toward milestone
+                  <select name="milestoneId" defaultValue={task.milestone_id ?? ""} className={input}>
+                    <option value="">None</option>{milestones.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+                  </select>
+                </label>
+                <button className={smallButton}>Save link</button>
+              </SmallForm>
+              {isOwner && !hasChildren && <SmallForm key={task.start_date + task.end_date} action={correctTaskDates} projectId={projectId}>
+                <input type="hidden" name="taskId" value={task.id} />
+                <label className={label}>Correct start<input type="date" name="startDate" required defaultValue={task.start_date} className={input} /></label>
+                <label className={label}>Correct finish<input type="date" name="endDate" required defaultValue={task.end_date} className={input} /></label>
+                <button className={smallButton}>Fix dates</button>
+              </SmallForm>}
+              <SmallForm action={deleteProjectTask} projectId={projectId}>
+                <input type="hidden" name="taskId" value={task.id} />
+                <button className="text-sm font-semibold text-crit underline" onClick={(event) => {
+                  if (!confirm(`Delete ${task.title}${hasChildren ? " and its subtasks" : ""}?`)) event.preventDefault();
+                }}>Delete task</button>
+              </SmallForm>
+            </details>}
             {canPropose && !hasChildren && task.status !== "completed" && <ScheduleProposalForm
               task={task} tasks={tasks} dependencies={dependencies} projectId={projectId} today={today} />}
           </li>;
         })}
       </ul>}
+      {canManage && dependencies.map((d) => <SmallForm key={d.task_id + d.depends_on_task_id} action={removeTaskDependency}
+        projectId={projectId} className="flex justify-between gap-3 border-t border-line px-5 py-2 text-sm">
+        <input type="hidden" name="taskId" value={d.task_id} />
+        <input type="hidden" name="predecessorId" value={d.depends_on_task_id} />
+        <span>{taskNames.get(d.task_id)} starts after {taskNames.get(d.depends_on_task_id)}</span>
+        <button className="font-semibold text-crit underline">Remove</button>
+      </SmallForm>)}
       {canManage && tasks.length > 1 && <DependencyForm projectId={projectId} tasks={tasks} dependencies={dependencies} />}
     </section>
     <section className="rounded-lg border border-line bg-white">

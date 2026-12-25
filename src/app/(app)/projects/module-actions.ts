@@ -40,7 +40,7 @@ export async function saveMilestone(_prev: ModuleActionState, form: FormData): P
     ? await db.from("project_milestones").update(fields).eq("company_id",s.company.id)
         .eq("project_id",d.projectId).eq("id",d.milestoneId).select("id").single()
     : await db.from("project_milestones").insert({...fields, company_id:s.company.id, project_id:d.projectId, created_by:s.user.id});
-  if (result.error) return { error: result.error.code === "23505" ? "This name is already used." : "The milestone could not be saved." };
+  if (result.error) return { error: result.error.message.includes("Reopen") ? result.error.message : result.error.code === "23505" ? "This name is already used." : "The milestone could not be saved." };
   const { error } = await db.from("project_activity").insert({
     company_id:s.company.id, project_id:d.projectId, actor_id:s.user.id,
     action:d.milestoneId ? "milestone_updated" : "milestone_created",

@@ -46,7 +46,7 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
       supabase.from("project_activity").select("id, action, summary, created_at").eq("project_id", id).eq("company_id", s.company.id).order("created_at", { ascending: false }).limit(50),
       supabase.from("project_members").select("user_id, roles(key)").eq("project_id", id).eq("company_id", s.company.id),
       supabase.from("memberships").select("user_id").eq("company_id", s.company.id).eq("status", "active"),
-      supabase.from("project_tasks").select("id,parent_task_id,title,description,owner_user_id,start_date,end_date,status,progress_pct")
+      supabase.from("project_tasks").select("id,parent_task_id,title,description,owner_user_id,milestone_id,start_date,end_date,status,progress_pct")
         .eq("project_id", id).eq("company_id", s.company.id).order("start_date").order("id"),
       supabase.from("task_dependencies").select("task_id,depends_on_task_id")
         .eq("project_id", id).eq("company_id", s.company.id),
@@ -119,9 +119,9 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
         today={indiaToday()}
         canManage={canManage}
         canUpdate={can(s.grants, "tasks.manage", id)}
-        canPropose={s.grants.some((grant) => grant.roleKey === "project_manager"
-          && (grant.projectId === null || grant.projectId === id))
-          && !s.grants.some((grant) => grant.projectId === null && grant.roleKey === "owner")
+        milestones={milestones}
+        canPropose={s.grants.some((grant) => (grant.roleKey === "project_manager"
+          && (grant.projectId === null || grant.projectId === id)) || (grant.roleKey === "owner" && grant.projectId === null))
           && can(s.grants, "projects.manage", id)}
         isOwner={s.grants.some((grant) => grant.projectId === null && grant.roleKey === "owner")}
       />}

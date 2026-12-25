@@ -81,11 +81,11 @@ export async function updateProject(_prev: ProjectFormState, form: FormData): Pr
   }).eq("id", d.id).eq("company_id", s.company.id).select("id").single();
   if (error) {
     if (error.code === "23505") return { error: `A project with code ${d.code} already exists.` };
-    return { error: "The project could not be updated." };
+    return { error: error.message.includes("Finish all tasks") ? error.message : "The project could not be updated." };
   }
   const { error: logError } = await supabase.from("project_activity").insert({
     company_id: s.company.id, project_id: d.id, actor_id: s.user.id,
-    action: "project_updated", summary: `Updated project ${d.code} and set progress to ${d.progress ?? 0}%`,
+    action: "project_updated", summary: `Updated project ${d.code}`,
   });
   revalidatePath("/projects");
   revalidatePath(`/projects/${d.id}`);

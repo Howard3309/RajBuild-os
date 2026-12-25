@@ -253,7 +253,9 @@ describe("construction financial workflows", () => {
   it("baseline BOQ and Indian vendor records are tenant-bound", async () => {
     await as(ids.ownerA);
     await db.query("insert into vendors (company_id,name,trade_category,gstin,state_code,state_name,contractor_type,default_tds_section) values ($1,'Kutch TMT & Structural Steel Mills','Steel supplier','27AABCK1234F1Z1','27','Maharashtra','COMPANY_FIRM','194C_COMPANY')", [companyA]);
+    await admin();
     await db.query("insert into boq_cost_heads (company_id,project_id,cost_code,title,original_budget_paise,revised_budget_paise) values ($1,$2,'TEST-01','Civil and RCC',100000000,100000000)", [companyA, projA1]);
+    await as(ids.ownerA);
     expect((await rows("select 1 from vendors where company_id=$1",[companyA])).length).toBe(1);
   });
 
@@ -525,6 +527,85 @@ describe("task planning fixes", () => {
   });
 });
 
+describe("controls and task gaps", () => {
+  it("blocks overspend, direct budget edits and early close-out", async () => {
+    await as(ids.ownerA);
+    await db.exec("begin");
+    try {
+      const [p] = await rows<{ id: string }>(`insert into projects(company_id,code,name,contract_value_paise)
+        values ($1,'CTL','Controls',100000) returning id`, [companyA]);
+      expect(await failsInTransaction("update boq_cost_heads set revised_budget_paise=999999 where project_id=$1", [p.id])).toMatch(/permission denied/);
+      const [vendor] = await rows<{ id: string }>(`insert into vendors(company_id,name,trade_category,gstin,state_code,state_name,contractor_type,default_tds_section)
+        values ($1,'Ctl vendor','Steel','27AABCC1111C1Z1','27','Maharashtra','COMPANY_FIRM','NONE') returning id`, [companyA]);
+      const [request] = await rows<{ id: string }>(`insert into purchase_requests(company_id,project_id,request_number,title,requested_by)
+        values ($1,$2,'x','Steel',$3) returning id`, [companyA, p.id, ids.ownerA]);
+      await db.query("select decide_purchase_request($1,$2,'APPROVED')", [companyA, request.id]);
+      const po = "select issue_purchase_order($1,$2,$3,$4,'PO-CTL',$5)";
+      expect(await failsInTransaction(po, [companyA, p.id, request.id, vendor.id, 100001])).toMatch(/exceed the project budget/);
+      expect(await failsInTransaction(po, [companyA, p.id, request.id, vendor.id, 100000])).toBeNull();
+
+      const [task] = await rows<{ id: string }>(`insert into project_tasks(company_id,project_id,title,owner_user_id,start_date,end_date,created_by)
+        values ($1,$2,'Only task',$3,'2027-01-01','2027-01-10',$3) returning id`, [companyA, p.id, ids.ownerA]);
+      expect(await failsInTransaction("update projects set status='completed' where id=$1", [p.id])).toMatch(/Finish all tasks/);
+
+      const [m] = await rows<{ id: string }>("insert into project_milestones(company_id,project_id,name) values ($1,$2,'Slab') returning id", [companyA, p.id]);
+      await db.query("select set_task_milestone($1,$2)", [task.id, m.id]);
+      await db.query("select update_project_task($1,$2,$3,'Only task',null,$4,'in_progress',40::smallint)", [companyA, p.id, task.id, ids.ownerA]);
+      expect(await rows("select status,progress_pct from project_milestones where id=$1", [m.id])).toEqual([{ status: "in_progress", progress_pct: 40 }]);
+      await db.query("update projects set progress_pct=90 where id=$1", [p.id]);
+      expect(await rows("select progress_pct from project_register($1) where id=$2", [companyA, p.id])).toEqual([{ progress_pct: 40 }]);
+
+      // Owner-only flow: submit, approve, correct and delete, keeping the history.
+      await db.query(`insert into task_schedule_proposals(company_id,project_id,submitted_by,source_task_id,proposed_finish,reason,changes)
+        values ($1,$2,$3,$4,'2027-01-12','Late steel',$5)`, [companyA, p.id, ids.ownerA, task.id,
+        JSON.stringify([{ task_id: task.id, old_start: "2027-01-01", old_end: "2027-01-10", new_start: "2027-01-01", new_end: "2027-01-12" }])]);
+      const [proposal] = await rows<{ id: string }>("select id from task_schedule_proposals where project_id=$1", [p.id]);
+      await db.query("select decide_task_schedule_proposal($1,'approved','')", [proposal.id]);
+      await db.query("select correct_task_dates($1,'2027-01-02','2027-01-12')", [task.id]);
+      await db.query("select update_project_task($1,$2,$3,'Only task',null,$4,'completed',100::smallint)", [companyA, p.id, task.id, ids.ownerA]);
+      expect(await rows("select status from project_milestones where id=$1", [m.id])).toEqual([{ status: "completed" }]);
+      expect(await failsInTransaction("update projects set status='completed' where id=$1", [p.id])).toBeNull();
+      await db.query("select delete_project_task($1)", [task.id]);
+      expect(await rows("select id from task_schedule_proposals where id=$1", [proposal.id])).toHaveLength(1);
+    } finally {
+      await db.exec("rollback");
+    }
+  });
+
+  it("limits deletion by a project manager and alerts owners", async () => {
+    await as(ids.ownerA);
+    await db.exec("begin");
+    try {
+      await db.query("insert into project_members(company_id,project_id,user_id,role_id) values ($1,$2,$3,$4)",
+        [companyA, projA1, ids.adminA, role.project_manager]);
+      const [started, planned] = await rows<{ id: string }>(`insert into project_tasks(company_id,project_id,title,owner_user_id,start_date,end_date,status,progress_pct,created_by)
+        values ($1,$2,'Started',$3,'2027-08-01','2027-08-03','in_progress',10,$3),($1,$2,'Planned',$3,'2027-08-04','2027-08-05','planned',0,$3) returning id`,
+      [companyA, projA1, ids.ownerA]);
+      await as(ids.adminA);
+      expect(await failsInTransaction("select delete_project_task($1)", [started.id])).toMatch(/Only an owner/);
+      expect(await failsInTransaction("select correct_task_dates($1,'2027-08-01','2027-08-09')", [started.id])).toMatch(/Only an owner/);
+      await db.query(`insert into task_schedule_proposals(company_id,project_id,submitted_by,source_task_id,proposed_finish,reason,changes)
+        values ($1,$2,$3,$4,'2027-08-09','Rain delay',$5)`, [companyA, projA1, ids.adminA, planned.id,
+        JSON.stringify([{ task_id: planned.id, old_start: "2027-08-04", old_end: "2027-08-05", new_start: "2027-08-04", new_end: "2027-08-09" }])]);
+      await as(ids.ownerA);
+      const [parent] = await rows<{ id: string }>(`insert into project_tasks(company_id,project_id,title,owner_user_id,start_date,end_date,created_by)
+        values ($1,$2,'Parent',$3,'2027-09-01','2027-09-02',$3) returning id`, [companyA, projA1, ids.ownerA]);
+      await db.query(`insert into project_tasks(company_id,project_id,parent_task_id,title,owner_user_id,start_date,end_date,created_by)
+        values ($1,$2,$3,'Child one',$4,'2027-09-01','2027-09-02',$4),($1,$2,$3,'Child two',$4,'2027-09-03','2027-09-04',$4)`, [companyA, projA1, parent.id, ids.ownerA]);
+      await db.query("select delete_project_task($1)", [parent.id]);
+      expect(await rows("select id from project_tasks where id=$1 or parent_task_id=$1", [parent.id])).toHaveLength(0);
+      await as(ids.ownerA);
+      expect(await rows("select title from notifications where user_id=$1 and body='Rain delay'", [ids.ownerA]))
+        .toEqual([{ title: "Schedule change awaiting approval" }]);
+      await as(ids.adminA);
+      await db.query("select delete_project_task($1)", [planned.id]);
+      expect(await rows("select status from task_schedule_proposals where source_task_id=$1", [planned.id])).toEqual([{ status: "rejected" }]);
+    } finally {
+      await db.exec("rollback");
+    }
+  });
+});
+
 describe("invoice integrity", () => {
   it("scopes numbers by vendor and April year, and verifies deductions and tax", async () => {
     await as(ids.ownerA);
@@ -532,9 +613,11 @@ describe("invoice integrity", () => {
       (company_id,name,trade_category,gstin,state_code,state_name,contractor_type,default_tds_section)
       values ($1,'Second vendor','Steel','27AABCK1235F1Z1','27','Maharashtra','COMPANY_FIRM','NONE') returning id`, [companyA]);
     const [first] = await rows<{id:string}>("select id from vendors where company_id=$1 and id<>$2",[companyA,vendor.id]);
+    await admin();
     const [head] = await rows<{id:string}>(`insert into boq_cost_heads
       (company_id,project_id,cost_code,title,original_budget_paise,revised_budget_paise)
       values ($1,$2,'TEST-02','Steel',100000,100000) returning id`,[companyA,projA2]);
+    await as(ids.ownerA);
     const sql = `insert into payment_requests (
       company_id,project_id,cost_head_id,submitted_by_user_id,vendor_id,invoice_date,bill_number,
       work_description,taxable_paise,gst_rate_percent,supply_type,cgst_paise,sgst_paise,igst_paise,
