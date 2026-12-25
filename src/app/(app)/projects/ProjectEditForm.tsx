@@ -26,7 +26,7 @@ export function ProjectEditForm({ project, showContract }: { project: ProjectRow
       </div>
       <div><label htmlFor="edit-start" className={label}>Start date</label><input id="edit-start" name="startDate" type="date" defaultValue={project.startDate ?? ""} className={input} /></div>
       <div><label htmlFor="edit-end" className={label}>Target end date</label><input id="edit-end" name="targetEndDate" type="date" defaultValue={project.targetEndDate ?? ""} className={input} /></div>
-      <div><label htmlFor="edit-progress" className={label}>Progress (%)</label><input id="edit-progress" name="progress" type="number" min="0" max="100" defaultValue={project.progressPct} className={input} /></div>
+      <div><label htmlFor="edit-progress" className={label}>Progress (%)</label><input id="edit-progress" name="progress" type="number" min="0" max="100" defaultValue={project.progressPct} className={input} /><p className="mt-1 text-xs text-ink-soft">Calculated from tasks once the project has any.</p></div>
       {showContract && <div><label htmlFor="edit-value" className={label}>Contract value (₹ crore)</label><input id="edit-value" name="contractValueCrore" type="number" step="0.01" min="0" defaultValue={project.contractValuePaise === null ? "" : project.contractValuePaise / 10_000_000 / 100} className={input} /><p className="mt-1 text-xs text-ink-soft">A positive value creates the initial BOQ. Later price edits preserve existing budgets.</p></div>}
       <div className="sm:col-span-2"><button disabled={pending} className="rounded-md bg-navy-900 px-4 py-2 text-sm font-semibold text-white hover:bg-navy-800 disabled:opacity-60">{pending ? "Saving" : "Save project"}</button></div>
       <div className="sm:col-span-2" aria-live="polite">

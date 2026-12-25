@@ -22,6 +22,7 @@ const taskFields = z.object({
 });
 
 function scheduleError(message: string) {
+  if (/Only an owner|Reopen the project|Correct the subtasks/.test(message)) return message;
   if (message.includes("earlier tasks")) return "Finish the earlier tasks first.";
   if (message.includes("break a dependency")) return "Those dates would break a dependency on the parent task.";
   if (message.includes("cycle")) return "That dependency would create a loop.";
@@ -131,8 +132,8 @@ export async function submitScheduleProposal(_prev: TaskActionState, form: FormD
   const isProjectManager = session.grants.some((grant) => grant.roleKey === "project_manager"
     && (grant.projectId === null || grant.projectId === projectId));
   const isOwner = session.grants.some((grant) => grant.projectId === null && grant.roleKey === "owner");
-  if (!isProjectManager || isOwner || !can(session.grants, "projects.manage", projectId)) {
-    return { error: "Only the project manager can submit schedule proposals." };
+  if (!(isProjectManager || isOwner) || !can(session.grants, "projects.manage", projectId)) {
+    return { error: "Only the project manager or an owner can submit schedule proposals." };
   }
 
   const db = await createSupabaseServerClient();
@@ -185,4 +186,45 @@ export async function decideScheduleProposal(_prev: TaskActionState, form: FormD
     : "The schedule decision could not be saved." };
   revalidatePath(`/projects/${parsed.data.projectId}`);
   return { ok: true, message: parsed.data.decision === "approved" ? "Schedule approved and updated." : "Schedule proposal rejected." };
+}
+
+async function taskRpc(form: FormData, fn: string, args: (value: Record<string, string>) => Record<string, unknown>, message: string): Promise<TaskActionState> {
+  const session = await requireSession();
+  if (session.mode === "demo") return { error: "Demo mode is read-only." };
+  const projectId = uuid.safeParse(form.get("projectId"));
+  if (!projectId.success) return { error: "Invalid project." };
+  // The database functions enforce who may do this.
+  const db = await createSupabaseServerClient();
+  const { error } = await db.rpc(fn, args(Object.fromEntries(form) as Record<string, string>));
+  if (error) return { error: scheduleError(error.message) };
+  revalidatePath(`/projects/${projectId.data}`);
+  revalidatePath("/dashboard");
+  return { ok: true, message };
+}
+
+export async function deleteProjectTask(_prev: TaskActionState, form: FormData) {
+  return taskRpc(form, "delete_project_task", (v) => ({ p_task: v.taskId }), "Task deleted.");
+}
+
+export async function correctTaskDates(_prev: TaskActionState, form: FormData) {
+  return taskRpc(form, "correct_task_dates", (v) => ({ p_task: v.taskId, p_start: v.startDate, p_end: v.endDate }), "Dates corrected.");
+}
+
+export async function setTaskMilestone(_prev: TaskActionState, form: FormData) {
+  return taskRpc(form, "set_task_milestone", (v) => ({ p_task: v.taskId, p_milestone: v.milestoneId || null }), "Milestone link saved.");
+}
+
+export async function removeTaskDependency(_prev: TaskActionState, form: FormData): Promise<TaskActionState> {
+  const session = await requireSession();
+  if (session.mode === "demo") return { error: "Demo mode is read-only." };
+  const parsed = z.object({ projectId: uuid, taskId: uuid, predecessorId: uuid }).safeParse(Object.fromEntries(form));
+  if (!parsed.success) return { error: parsed.error.issues[0].message };
+  const { projectId, taskId, predecessorId } = parsed.data;
+  if (!can(session.grants, "projects.manage", projectId)) return { error: "You cannot manage tasks for this project." };
+  const db = await createSupabaseServerClient();
+  const { error } = await db.from("task_dependencies").delete().eq("company_id", session.company.id)
+    .eq("project_id", projectId).eq("task_id", taskId).eq("depends_on_task_id", predecessorId);
+  if (error) return { error: scheduleError(error.message) };
+  revalidatePath(`/projects/${projectId}`);
+  return { ok: true, message: "Dependency removed." };
 }

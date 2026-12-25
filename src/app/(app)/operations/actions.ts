@@ -69,7 +69,7 @@ export async function createPurchaseOrder(_prev: OperationState, form: FormData)
     p_vendor_id: parsed.data.vendorId, p_po_number: parsed.data.poNumber,
     p_amount_paise: rupeesToPaise(parsed.data.amountRupees),
   });
-  if (error) return { error: error.code === "23505" ? "This PO number already exists." : "The purchase order could not be saved. Confirm the request is still approved and the vendor is available." };
+  if (error) return { error: error.message.includes("project budget") ? error.message : error.code === "23505" ? "This PO number already exists." : "The purchase order could not be saved. Confirm the request is still approved and the vendor is available." };
   revalidatePath("/dashboard");
   revalidatePath("/procurement");
   return { ok: true, message: "Purchase order issued." };

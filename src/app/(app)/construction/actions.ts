@@ -91,7 +91,7 @@ export async function decidePayment(_prev: ActionState, form: FormData): Promise
   if (!parsed.success) return { error: parsed.error.issues[0].message };
   const supabase = await createSupabaseServerClient();
   const { error } = await supabase.rpc("decide_payment_request", { p_payment_id: parsed.data.id, p_decision: parsed.data.decision, p_review_notes: parsed.data.notes });
-  if (error) return { error: error.message.includes("maker-checker") ? "You cannot approve a request you submitted." : "The payment decision could not be saved." };
+  if (error) return { error: error.message.includes("budget line") ? error.message : error.message.includes("maker-checker") ? "You cannot approve a request you submitted." : "The payment decision could not be saved." };
   revalidatePath("/payments");
   revalidatePath("/dashboard");
   return { ok: true, message: `Payment request ${parsed.data.decision.toLowerCase()}.` };
@@ -142,7 +142,7 @@ export async function decideBudgetRevision(_prev: ActionState, form: FormData): 
   if (!parsed.success) return { error: parsed.error.issues[0].message };
   const supabase = await createSupabaseServerClient();
   const { error } = await supabase.rpc("decide_budget_revision", { p_revision_id: parsed.data.id, p_decision: parsed.data.decision, p_review_notes: parsed.data.notes });
-  if (error) return { error: error.message.includes("maker-checker") ? "You cannot approve a revision you submitted." : "The budget decision could not be saved." };
+  if (error) return { error: error.message.includes("already billed") ? error.message : error.message.includes("maker-checker") ? "You cannot approve a revision you submitted." : "The budget decision could not be saved." };
   revalidatePath("/budgets");
   revalidatePath("/dashboard");
   return { ok: true, message: `Budget revision ${parsed.data.decision.toLowerCase()}.` };
