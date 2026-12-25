@@ -492,6 +492,39 @@ describe("task planning and schedule approvals", () => {
   });
 });
 
+describe("task planning fixes", () => {
+  it("rolls parent dates up, restricts planning and enforces completion order", async () => {
+    await as(ids.ownerA);
+    await db.exec("begin");
+    try {
+      const add = async (title: string, start: string, end: string, parent: string | null = null) =>
+        (await rows<{ id: string }>(`insert into project_tasks
+          (company_id,project_id,parent_task_id,title,owner_user_id,start_date,end_date,created_by)
+          values ($1,$2,$3,$4,$5,$6,$7,$5) returning id`, [companyA, projA1, parent, title, ids.ownerA, start, end]))[0].id;
+      const parent = await add("Foundation", "2027-06-01", "2027-06-02");
+      const child = await add("Footings", "2027-06-01", "2027-06-10", parent);
+      const next = await add("Structure", "2027-06-11", "2027-06-20");
+      expect(await rows("select end_date::text from project_tasks where id=$1", [parent])).toEqual([{ end_date: "2027-06-10" }]);
+      const link = "insert into task_dependencies(company_id,project_id,task_id,depends_on_task_id,created_by) values ($1,$2,$3,$4,$5)";
+      await db.query(link, [companyA, projA1, next, parent, ids.ownerA]);
+      expect(await failsInTransaction(`insert into project_tasks
+        (company_id,project_id,parent_task_id,title,owner_user_id,start_date,end_date,created_by)
+        values ($1,$2,$3,'Too long',$4,'2027-06-05','2027-06-15',$4)`, [companyA, projA1, parent, ids.ownerA])).toMatch(/break a dependency/);
+
+      const update = "select update_project_task($1,$2,$3,$4,null,$5,$6,$7::smallint)";
+      await as(ids.engA);
+      expect(await failsInTransaction(update, [companyA, projA1, next, "Structure", ids.ownerA, "completed", 100])).toMatch(/earlier tasks/);
+      expect(await failsInTransaction(update, [companyA, projA1, child, "Renamed", ids.ownerA, "in_progress", 10])).toMatch(/unavailable/);
+      expect(await failsInTransaction(link, [companyA, projA1, next, child, ids.engA])).toMatch(/row-level security/);
+      expect((await db.query("delete from task_dependencies where task_id=$1", [next])).affectedRows).toBe(0);
+      await db.query(update, [companyA, projA1, child, "Footings", ids.ownerA, "completed", 100]);
+      await db.query(update, [companyA, projA1, next, "Structure", ids.ownerA, "completed", 100]);
+    } finally {
+      await db.exec("rollback");
+    }
+  });
+});
+
 describe("invoice integrity", () => {
   it("scopes numbers by vendor and April year, and verifies deductions and tax", async () => {
     await as(ids.ownerA);

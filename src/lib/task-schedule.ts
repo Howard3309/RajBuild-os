@@ -4,7 +4,11 @@ export type ScheduledTask = {
   id: string;
   start_date: string;
   end_date: string;
+  parent_task_id?: string | null;
+  status?: string;
 };
+
+export type ScheduleMode = "shift" | "compress";
 
 export type TaskDependency = {
   task_id: string;
@@ -28,34 +32,44 @@ export function calculateScheduleProposal(
   dependencies: TaskDependency[],
   sourceTaskId: string,
   proposedFinish: string,
+  mode: ScheduleMode = "shift",
 ): ScheduleProposalResult {
   const taskById = new Map(tasks.map((task) => [task.id, task]));
   const source = taskById.get(sourceTaskId);
   if (!source) return { ok: false, error: "The task is no longer available." };
+  if (source.status === "completed") return { ok: false, error: "This task is already completed." };
+  if (tasks.some((task) => task.parent_task_id === sourceTaskId)) return { ok: false, error: "Revise a subtask. Parent dates follow their subtasks." };
   if (!Number.isFinite(dayOf(proposedFinish))) return { ok: false, error: "Choose a valid finish date." };
   if (dayOf(proposedFinish) < dayOf(source.start_date)) {
     return { ok: false, error: "Finish date cannot be before the task starts." };
   }
   if (taskById.size !== tasks.length) return { ok: false, error: "Task schedule contains duplicate tasks." };
 
+  // Schedule leaf tasks only. A dependency on a parent applies to all its subtasks.
+  const leavesOf = (id: string) => {
+    const kids = tasks.filter((task) => task.parent_task_id === id).map((task) => task.id);
+    return kids.length ? kids : [id];
+  };
+  const parentIds = new Set(tasks.flatMap((task) => task.parent_task_id ? [task.parent_task_id] : []));
+  const leaves = tasks.filter((task) => !parentIds.has(task.id));
   const predecessors = new Map<string, string[]>();
   const successors = new Map<string, string[]>();
-  const indegree = new Map(tasks.map((task) => [task.id, 0]));
+  const indegree = new Map(leaves.map((task) => [task.id, 0]));
   for (const dependency of dependencies) {
     if (!taskById.has(dependency.task_id) || !taskById.has(dependency.depends_on_task_id)
       || dependency.task_id === dependency.depends_on_task_id) {
       return { ok: false, error: "Task dependencies are invalid." };
     }
-    const required = predecessors.get(dependency.task_id) ?? [];
-    required.push(dependency.depends_on_task_id);
-    predecessors.set(dependency.task_id, required);
-    const next = successors.get(dependency.depends_on_task_id) ?? [];
-    next.push(dependency.task_id);
-    successors.set(dependency.depends_on_task_id, next);
-    indegree.set(dependency.task_id, (indegree.get(dependency.task_id) ?? 0) + 1);
+    for (const id of leavesOf(dependency.task_id)) {
+      for (const before of leavesOf(dependency.depends_on_task_id)) {
+        predecessors.set(id, [...(predecessors.get(id) ?? []), before]);
+        successors.set(before, [...(successors.get(before) ?? []), id]);
+        indegree.set(id, (indegree.get(id) ?? 0) + 1);
+      }
+    }
   }
 
-  const ready = tasks.filter((task) => indegree.get(task.id) === 0).map((task) => task.id);
+  const ready = leaves.filter((task) => indegree.get(task.id) === 0).map((task) => task.id);
   const order: string[] = [];
   for (let index = 0; index < ready.length; index += 1) {
     const id = ready[index];
@@ -66,33 +80,48 @@ export function calculateScheduleProposal(
       if (nextDegree === 0) ready.push(next);
     }
   }
-  if (order.length !== tasks.length) return { ok: false, error: "Task dependencies contain a cycle." };
+  if (order.length !== leaves.length) return { ok: false, error: "Task dependencies contain a cycle." };
 
-  const dates = new Map(tasks.map((task) => [task.id, { start: task.start_date, end: task.end_date }]));
+  const dates = new Map(leaves.map((task) => [task.id, { start: task.start_date, end: task.end_date }]));
   dates.set(source.id, { start: source.start_date, end: proposedFinish });
+  const span = (task: ScheduledTask) => dayOf(task.end_date) - dayOf(task.start_date) + 1;
+  // Longest run of work from each task to the end of its chain, and which tasks follow the delayed one.
+  const tail = new Map<string, number>();
+  for (const id of [...order].reverse()) {
+    const task = taskById.get(id)!;
+    tail.set(id, Math.max(0, ...(successors.get(id) ?? []).map((next) => tail.get(next)!))
+      + (task.status === "completed" ? 0 : span(task)));
+  }
+  const downstream = new Set([sourceTaskId]);
+  for (const id of order) if (downstream.has(id)) for (const next of successors.get(id) ?? []) downstream.add(next);
+  const deadline = Math.max(...[...downstream].map((id) => dayOf(taskById.get(id)!.end_date)));
+
   for (const taskId of order) {
     const task = taskById.get(taskId)!;
     const current = dates.get(taskId)!;
-    const requiredStart = Math.max(
+    if (task.status === "completed") continue;
+    const earliest = Math.max(
       dayOf(task.start_date),
-      ...(predecessors.get(taskId) ?? []).map((predecessorId) => dayOf(dates.get(predecessorId)!.end) + 1),
+      ...(predecessors.get(taskId) ?? []).map((id) => dayOf(dates.get(id)!.end) + 1),
     );
+    const push = earliest - dayOf(current.start);
     if (taskId === sourceTaskId) {
-      if (requiredStart > dayOf(current.start)) {
-        return { ok: false, error: "The revised finish conflicts with an upstream dependency." };
-      }
+      if (push > 0) return { ok: false, error: "The revised finish conflicts with an upstream dependency." };
       continue;
     }
-    if (requiredStart > dayOf(current.start)) {
-      const shift = requiredStart - dayOf(current.start);
-      dates.set(taskId, {
-        start: isoDay(dayOf(current.start) + shift),
-        end: isoDay(dayOf(current.end) + shift),
-      });
+    if (push <= 0) continue;
+    const started = task.status === "in_progress";
+    const start = started ? dayOf(current.start) : earliest;
+    let end = dayOf(current.end) + push;
+    if (mode === "compress" && downstream.has(taskId) && earliest + tail.get(taskId)! - 1 > deadline) {
+      end = started
+        ? Math.max(dayOf(current.end), Math.min(end, deadline - (tail.get(taskId)! - span(task))))
+        : start + Math.max(1, Math.floor(Math.max(0, deadline - start + 1) * span(task) / tail.get(taskId)!)) - 1;
     }
+    dates.set(taskId, { start: isoDay(start), end: isoDay(end) });
   }
 
-  const changes = tasks.flatMap((task) => {
+  const changes = leaves.flatMap((task) => {
     const next = dates.get(task.id)!;
     return next.start === task.start_date && next.end === task.end_date ? [] : [{
       task_id: task.id,

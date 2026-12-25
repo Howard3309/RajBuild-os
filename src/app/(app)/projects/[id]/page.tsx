@@ -51,7 +51,7 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
       supabase.from("task_dependencies").select("task_id,depends_on_task_id")
         .eq("project_id", id).eq("company_id", s.company.id),
       supabase.from("task_schedule_proposals")
-        .select("id,source_task_id,submitted_by,proposed_finish,reason,changes,status,decision_notes")
+        .select("id,source_task_id,submitted_by,proposed_finish,reason,mode,changes,status,decision_notes")
         .eq("project_id", id).eq("company_id", s.company.id).order("created_at", { ascending: false }),
     ]);
     if (d.error || a.error || tm.error || ms.error || ts.error || td.error || sp.error) {
@@ -117,7 +117,8 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
         proposals={proposals}
         members={members}
         today={indiaToday()}
-        canManage={can(s.grants, "tasks.manage", id)}
+        canManage={canManage}
+        canUpdate={can(s.grants, "tasks.manage", id)}
         canPropose={s.grants.some((grant) => grant.roleKey === "project_manager"
           && (grant.projectId === null || grant.projectId === id))
           && !s.grants.some((grant) => grant.projectId === null && grant.roleKey === "owner")
