@@ -2,7 +2,7 @@
 
 import { useState, useActionState } from "react";
 import { Gantt } from "@/components/Gantt";
-import { isOverdue } from "@/lib/schedule";
+import { dayOf, isOverdue } from "@/lib/schedule";
 import { calculateScheduleProposal, type ScheduleChange, type ScheduleMode, type ScheduledTask, type TaskDependency } from "@/lib/task-schedule";
 import {
   addTaskDependency, correctTaskDates, deleteProjectTask, removeTaskDependency, setTaskMilestone, createProjectTask, decideScheduleProposal, submitScheduleProposal, updateProjectTask,
@@ -166,16 +166,18 @@ const smallButton = "rounded-md border border-line px-3 py-2 text-sm font-semibo
 
 function ChangePreview({ changes, tasks }: { changes: ScheduleChange[]; tasks: ProjectTask[] }) {
   const names = new Map(tasks.map((task) => [task.id, task.title]));
+  const duration = (start: string, end: string) => dayOf(end) - dayOf(start) + 1;
   return <div className="overflow-x-auto rounded border border-line">
-    <table className="w-full min-w-[560px] text-left text-xs">
+    <table className="w-full min-w-[650px] text-left text-xs">
       <thead className="bg-surface text-ink-soft"><tr>
-        {["Task", "Before", "Proposed"].map((heading) => <th key={heading} className="px-3 py-2">{heading}</th>)}
+        {["Task", "Before", "Proposed", "Duration (days)"].map((heading) => <th key={heading} className="px-3 py-2">{heading}</th>)}
       </tr></thead>
       <tbody className="divide-y divide-line">{changes.map((change) =>
         <tr key={change.task_id}>
           <td className="px-3 py-2 font-medium">{names.get(change.task_id) ?? "Task"}</td>
           <td className="px-3 py-2">{change.old_start} – {change.old_end}</td>
           <td className="px-3 py-2">{change.new_start} – {change.new_end}</td>
+          <td className="px-3 py-2">{duration(change.old_start, change.old_end)} → {duration(change.new_start, change.new_end)}</td>
         </tr>)}
       </tbody>
     </table>
@@ -218,7 +220,12 @@ function ScheduleProposalForm({ task, tasks, dependencies, projectId, today }: {
         <textarea name="reason" required minLength={4} maxLength={500} rows={2}
           placeholder="Explain the delay or revised estimate" className={input} />
       </label>
-      {preview.ok ? <ChangePreview changes={preview.changes} tasks={tasks} />
+      {preview.ok ? <>
+        <p className="rounded-md bg-surface px-3 py-2 text-sm">
+          Project finish: <strong>{preview.finishBefore}</strong> → <strong>{preview.finishAfter}</strong>
+        </p>
+        <ChangePreview changes={preview.changes} tasks={tasks} />
+      </>
         : <p role="status" className="text-sm text-warn">{preview.error}</p>}
       <button disabled={pending || !preview.ok} className="rounded-md bg-navy-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">
         {pending ? "Submitting..." : "Submit for owner approval"}

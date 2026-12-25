@@ -131,9 +131,8 @@ export async function submitScheduleProposal(_prev: TaskActionState, form: FormD
   const { projectId, taskId, proposedFinish, reason, mode } = parsed.data;
   const isProjectManager = session.grants.some((grant) => grant.roleKey === "project_manager"
     && (grant.projectId === null || grant.projectId === projectId));
-  const isOwner = session.grants.some((grant) => grant.projectId === null && grant.roleKey === "owner");
-  if (!(isProjectManager || isOwner) || !can(session.grants, "projects.manage", projectId)) {
-    return { error: "Only the project manager or an owner can submit schedule proposals." };
+  if (!isProjectManager || !can(session.grants, "projects.manage", projectId)) {
+    return { error: "Only the project manager can submit schedule proposals." };
   }
 
   const db = await createSupabaseServerClient();

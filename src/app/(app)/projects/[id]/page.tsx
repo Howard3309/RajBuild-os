@@ -120,8 +120,8 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
         canManage={canManage}
         canUpdate={can(s.grants, "tasks.manage", id)}
         milestones={milestones}
-        canPropose={s.grants.some((grant) => (grant.roleKey === "project_manager"
-          && (grant.projectId === null || grant.projectId === id)) || (grant.roleKey === "owner" && grant.projectId === null))
+        canPropose={s.grants.some((grant) => grant.roleKey === "project_manager"
+          && (grant.projectId === null || grant.projectId === id))
           && can(s.grants, "projects.manage", id)}
         isOwner={s.grants.some((grant) => grant.projectId === null && grant.roleKey === "owner")}
       />}

@@ -24,7 +24,7 @@ export type ScheduleChange = {
 };
 
 export type ScheduleProposalResult =
-  | { ok: true; changes: ScheduleChange[] }
+  | { ok: true; changes: ScheduleChange[]; finishBefore: string; finishAfter: string }
   | { ok: false; error: string };
 
 export function calculateScheduleProposal(
@@ -94,7 +94,7 @@ export function calculateScheduleProposal(
   }
   const downstream = new Set([sourceTaskId]);
   for (const id of order) if (downstream.has(id)) for (const next of successors.get(id) ?? []) downstream.add(next);
-  const deadline = Math.max(...[...downstream].map((id) => dayOf(taskById.get(id)!.end_date)));
+  const deadline = Math.max(...leaves.map((task) => dayOf(task.end_date)));
 
   for (const taskId of order) {
     const task = taskById.get(taskId)!;
@@ -121,6 +121,17 @@ export function calculateScheduleProposal(
     dates.set(taskId, { start: isoDay(start), end: isoDay(end) });
   }
 
+  for (const task of leaves) {
+    for (const predecessorId of predecessors.get(task.id) ?? []) {
+      if (dayOf(dates.get(task.id)!.start) <= dayOf(dates.get(predecessorId)!.end)) {
+        return {
+          ok: false,
+          error: "The delay conflicts with a dependent task that has already started or is complete.",
+        };
+      }
+    }
+  }
+
   const changes = leaves.flatMap((task) => {
     const next = dates.get(task.id)!;
     return next.start === task.start_date && next.end === task.end_date ? [] : [{
@@ -132,7 +143,9 @@ export function calculateScheduleProposal(
     }];
   });
   if (changes.length === 0) return { ok: false, error: "There are no schedule changes to propose." };
-  return { ok: true, changes };
+  const finishBefore = Math.max(...leaves.map((task) => dayOf(task.end_date)));
+  const finishAfter = Math.max(...leaves.map((task) => dayOf(dates.get(task.id)!.end)));
+  return { ok: true, changes, finishBefore: isoDay(finishBefore), finishAfter: isoDay(finishAfter) };
 }
 
 export function parseScheduleChanges(value: unknown): ScheduleChange[] {

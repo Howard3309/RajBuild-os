@@ -535,6 +535,8 @@ describe("controls and task gaps", () => {
       const [p] = await rows<{ id: string }>(`insert into projects(company_id,code,name,contract_value_paise)
         values ($1,'CTL','Controls',100000) returning id`, [companyA]);
       expect(await failsInTransaction("update boq_cost_heads set revised_budget_paise=999999 where project_id=$1", [p.id])).toMatch(/permission denied/);
+      await db.query("update projects set progress_pct=10 where id=$1", [p.id]);
+      expect(await failsInTransaction("update projects set status='completed' where id=$1", [p.id])).toMatch(/progress must be 100 percent/);
       const [vendor] = await rows<{ id: string }>(`insert into vendors(company_id,name,trade_category,gstin,state_code,state_name,contractor_type,default_tds_section)
         values ($1,'Ctl vendor','Steel','27AABCC1111C1Z1','27','Maharashtra','COMPANY_FIRM','NONE') returning id`, [companyA]);
       const [request] = await rows<{ id: string }>(`insert into purchase_requests(company_id,project_id,request_number,title,requested_by)
@@ -546,7 +548,7 @@ describe("controls and task gaps", () => {
 
       const [task] = await rows<{ id: string }>(`insert into project_tasks(company_id,project_id,title,owner_user_id,start_date,end_date,created_by)
         values ($1,$2,'Only task',$3,'2027-01-01','2027-01-10',$3) returning id`, [companyA, p.id, ids.ownerA]);
-      expect(await failsInTransaction("update projects set status='completed' where id=$1", [p.id])).toMatch(/Finish all tasks/);
+      expect(await failsInTransaction("update projects set status='completed' where id=$1", [p.id])).toMatch(/progress must be 100 percent/);
 
       const [m] = await rows<{ id: string }>("insert into project_milestones(company_id,project_id,name) values ($1,$2,'Slab') returning id", [companyA, p.id]);
       await db.query("select set_task_milestone($1,$2)", [task.id, m.id]);
@@ -555,17 +557,32 @@ describe("controls and task gaps", () => {
       await db.query("update projects set progress_pct=90 where id=$1", [p.id]);
       expect(await rows("select progress_pct from project_register($1) where id=$2", [companyA, p.id])).toEqual([{ progress_pct: 40 }]);
 
-      // Owner-only flow: submit, approve, correct and delete, keeping the history.
-      await db.query(`insert into task_schedule_proposals(company_id,project_id,submitted_by,source_task_id,proposed_finish,reason,changes)
-        values ($1,$2,$3,$4,'2027-01-12','Late steel',$5)`, [companyA, p.id, ids.ownerA, task.id,
-        JSON.stringify([{ task_id: task.id, old_start: "2027-01-01", old_end: "2027-01-10", new_start: "2027-01-01", new_end: "2027-01-12" }])]);
-      const [proposal] = await rows<{ id: string }>("select id from task_schedule_proposals where project_id=$1", [p.id]);
+      await db.query("insert into project_members(company_id,project_id,user_id,role_id) values ($1,$2,$3,$4)",
+        [companyA, p.id, ids.adminA, role.project_manager]);
+      const proposalInsert = `insert into task_schedule_proposals(company_id,project_id,submitted_by,source_task_id,proposed_finish,reason,changes)
+        values ($1,$2,$3,$4,'2027-01-12','Late steel',$5) returning id`;
+      const proposalChanges = JSON.stringify([{
+        task_id: task.id, old_start: "2027-01-01", old_end: "2027-01-10",
+        new_start: "2027-01-01", new_end: "2027-01-12",
+      }]);
+      expect(await failsInTransaction(proposalInsert, [companyA, p.id, ids.ownerA, task.id, proposalChanges])).toMatch(/row-level security/);
+      await as(ids.adminA);
+      const [proposal] = await rows<{ id: string }>(proposalInsert, [companyA, p.id, ids.adminA, task.id, proposalChanges]);
+      expect(await failsInTransaction("select decide_task_schedule_proposal($1,'approved','')", [proposal.id])).toMatch(/Only a company owner/);
+      await admin();
+      await db.query("update task_schedule_proposals set submitted_by=$1 where id=$2", [ids.ownerA, proposal.id]);
+      await as(ids.ownerA);
+      expect(await failsInTransaction("select decide_task_schedule_proposal($1,'approved','')", [proposal.id]))
+        .toMatch(/submitter cannot decide/);
+      await admin();
+      await db.query("update task_schedule_proposals set submitted_by=$1 where id=$2", [ids.adminA, proposal.id]);
+      await as(ids.ownerA);
       await db.query("select decide_task_schedule_proposal($1,'approved','')", [proposal.id]);
       await db.query("select correct_task_dates($1,'2027-01-02','2027-01-12')", [task.id]);
       await db.query("select update_project_task($1,$2,$3,'Only task',null,$4,'completed',100::smallint)", [companyA, p.id, task.id, ids.ownerA]);
       expect(await rows("select status from project_milestones where id=$1", [m.id])).toEqual([{ status: "completed" }]);
-      expect(await failsInTransaction("update projects set status='completed' where id=$1", [p.id])).toBeNull();
-      await db.query("select delete_project_task($1)", [task.id]);
+      await db.query("update projects set status='completed' where id=$1", [p.id]);
+      expect(await failsInTransaction("select delete_project_task($1)", [task.id])).toMatch(/Reopen the project/);
       expect(await rows("select id from task_schedule_proposals where id=$1", [proposal.id])).toHaveLength(1);
     } finally {
       await db.exec("rollback");
@@ -599,7 +616,11 @@ describe("controls and task gaps", () => {
         .toEqual([{ title: "Schedule change awaiting approval" }]);
       await as(ids.adminA);
       await db.query("select delete_project_task($1)", [planned.id]);
-      expect(await rows("select status from task_schedule_proposals where source_task_id=$1", [planned.id])).toEqual([{ status: "rejected" }]);
+      expect(await rows("select status,decided_by from task_schedule_proposals where source_task_id=$1", [planned.id]))
+        .toEqual([{ status: "cancelled", decided_by: ids.adminA }]);
+      await as(ids.ownerA);
+      await db.query("select delete_project_task($1)", [started.id]);
+      expect(await rows("select progress_pct from projects where id=$1", [projA1])).toEqual([{ progress_pct: 0 }]);
     } finally {
       await db.exec("rollback");
     }
