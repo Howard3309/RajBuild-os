@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { ExecutionPortfolio } from "./ExecutionPortfolio";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { allOptions } from "@/lib/pagination";
 import { monitor } from "@/lib/monitoring";
@@ -88,6 +89,8 @@ export async function ScheduleHealth({
     })
     .sort((a, b) => (b.delta ?? -Infinity) - (a.delta ?? -Infinity));
   return (
+    <>
+    <ExecutionPortfolio projects={projects} company={company} />
     <section className="mb-6 overflow-hidden rounded-lg border border-line bg-white">
       <h2 className="px-5 pt-4 text-lg font-semibold">Schedule health</h2>
       <p className="px-5 pb-3 text-xs text-ink-soft">
@@ -155,5 +158,6 @@ export async function ScheduleHealth({
         </table>
       </div>
     </section>
+    </>
   );
 }

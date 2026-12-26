@@ -1165,3 +1165,221 @@ describe("forecast and automation controls", () => {
     }
   });
 });
+
+describe("execution programme and site control", () => {
+  const publish = "select publish_execution($1,$2,$3,$4,'2026-12-01 17:00')";
+  const log = "select record_execution($1,$2,1,$3)";
+  const uid = () => crypto.randomUUID();
+  async function fixture() {
+    await as(ids.ownerA);
+    const [{ id: p, day, monday }] = await rows<{
+      id: string;
+      day: string;
+      monday: string;
+    }>(
+      "insert into projects(company_id,code,name,status) values($1,'CTRL','Workshop','active') returning id,(now() at time zone 'Asia/Kolkata')::date::text as day,date_trunc('week',now() at time zone 'Asia/Kolkata')::date::text as monday",
+      [companyA],
+    );
+    const { blank, newJob } = await import("@/lib/control/schedule");
+    const node = newJob(day + "T08:00", "Pour");
+    const plan = { ...blank(), nodes: [node] };
+    const key = [companyA, p];
+    await db.query(publish, [...key, 0, JSON.stringify(plan)]);
+    const entry = (kind: string, fields = {}) => [
+      ...key,
+      JSON.stringify({ id: uid(), kind, activity: node.id, ...fields }),
+    ];
+    return { p, day, monday, plan, node, key, entry };
+  }
+  it("serializes revisions and rejects cross-tenant, stale and invalid event writes", async () => {
+    await db.exec("begin");
+    try {
+      const { key, plan, entry, node } = await fixture();
+      expect(
+        await failsInTransaction(publish, [...key, 0, JSON.stringify(plan)]),
+      ).toMatch(/Newer programme/);
+      expect(
+        await failsInTransaction(log, entry("output", { qty: 3 })),
+      ).toMatch(/transition/);
+      const start = entry("start");
+      await db.query(log, start);
+      await db.query(log, start);
+      expect(await rows("select * from execution_events")).toHaveLength(1);
+      expect(await failsInTransaction(log, entry("start"))).toMatch(
+        /transition/,
+      );
+      await db.query(log, entry("pause", { note: "Rain" }));
+      expect(
+        await failsInTransaction(log, entry("output", { qty: 4 })),
+      ).toMatch(/transition/);
+      await db.query(log, entry("resume"));
+      await db.query(log, entry("output", { qty: 3.5 }));
+      await db.query(log, entry("complete"));
+      expect(await failsInTransaction(log, entry("resume"))).toMatch(
+        /transition/,
+      );
+      expect(await failsInTransaction("delete from execution_events")).toMatch(
+        /permission/,
+      );
+      expect(
+        await failsInTransaction(publish, [
+          ...key,
+          1,
+          JSON.stringify({ ...plan, nodes: [{ ...node, unit: "new" }] }),
+        ]),
+      ).toMatch(/preserved/);
+      await db.query(publish, [...key, 1, JSON.stringify(plan)]);
+      expect(
+        await failsInTransaction(log, entry("meeting", { note: "Plan" })),
+      ).toMatch(/latest/);
+      await as(ids.ownerB);
+      expect(await failsInTransaction(log, entry("start"))).toMatch(/denied/);
+      expect(await rows("select * from execution_events")).toEqual([]);
+      expect(
+        await rows("select execution_portfolio($1) as items", [companyA]),
+      ).toEqual([{ items: [] }]);
+    } finally {
+      await db.exec("rollback");
+    }
+  });
+
+  it("pairs personnel and machine clocks and validates ownership and action closure", async () => {
+    await db.exec("begin");
+    try {
+      const { key, entry } = await fixture();
+      const [w] = await rows(
+        "insert into workers(company_id,project_id,code,name) values($1,$2,'T1','Raj') returning id",
+        key,
+      );
+      const [m] = await rows(
+        "insert into site_equipment(company_id,project_id,code,name,capacity) values($1,$2,'C1','Crane',4) returning id",
+        key,
+      );
+      expect(
+        await failsInTransaction(log, entry("in", { resource: m.id })),
+      ).toMatch(/worker/);
+      await db.query(log, entry("in", { resource: w.id }));
+      expect(
+        await failsInTransaction(log, entry("in", { resource: w.id })),
+      ).toMatch(/transition/);
+      await db.query(log, entry("out", { resource: w.id }));
+      for (const kind of ["on", "idle", "run", "off"])
+        await db.query(log, entry(kind, { resource: m.id }));
+      expect(
+        await failsInTransaction(log, entry("off", { resource: m.id })),
+      ).toMatch(/transition/);
+      for (const kind of ["meeting", "handover", "ready", "delay"])
+        await db.query(log, entry(kind, { note: "Evening shift" }));
+      for (const kind of ["constraint", "action", "recovery"]) {
+        expect(
+          await failsInTransaction(log, entry(kind, { note: "Check crane" })),
+        ).toMatch(/owner/);
+        const related = uid();
+        await db.query(
+          log,
+          entry(kind, {
+            id: related,
+            note: "Check crane",
+            responsible: "Lead",
+            due: "2027-01-01",
+          }),
+        );
+        await db.query(log, entry("resolve", { related, note: "Cleared" }));
+        expect(
+          await failsInTransaction(
+            log,
+            entry("resolve", { related, note: "Again" }),
+          ),
+        ).toMatch(/duplicate/);
+      }
+    } finally {
+      await db.exec("rollback");
+    }
+  });
+  it("enforces frozen windows, carry balances, alerts, snapshots and scoped PPC", async () => {
+    await db.exec("begin");
+    try {
+      const { p, entry, monday } = await fixture();
+      const target = { qty: 12, windows: [[0, 1]] };
+      expect(
+        await failsInTransaction(
+          log,
+          entry("plan", {
+            qty: 10,
+            windows: [
+              [0, 60],
+              [30, 100],
+            ],
+          }),
+        ),
+      ).toMatch(/windows/);
+      const related = uid();
+      await db.query(log, entry("plan", { ...target, id: related }));
+      await admin();
+      await db.query("update execution_events set day=day-1 where id=$1", [
+        related,
+      ]);
+      await db.query(
+        "update execution_plans set published_at=published_at-interval '1 day' where project_id=$1",
+        [p],
+      );
+      await as(ids.ownerA);
+      expect(
+        await failsInTransaction(
+          log,
+          entry("plan", { ...target, related, qty: 15 }),
+        ),
+      ).toMatch(/carry/);
+      await db.query(log, entry("plan", { ...target, related }));
+      await db.query(log, entry("freeze", { day: monday, activity: null }));
+      expect(await failsInTransaction(log, entry("plan", target))).toMatch(
+        /frozen/,
+      );
+      expect(await failsInTransaction("select execution_watch()")).toMatch(
+        /permission/,
+      );
+      expect(
+        await rows(
+          "select locked,qty::int from execution_targets where day=(now() at time zone 'Asia/Kolkata')::date",
+        ),
+      ).toEqual([{ locked: true, qty: 12 }]);
+      await admin();
+      await db.exec(
+        "select execution_watch();select execution_watch();select close_execution_day();select close_execution_day()",
+      );
+      if (
+        (
+          await rows<{ after: boolean }>(
+            "select (now() at time zone 'Asia/Kolkata')::time >= '00:01'::time as after",
+          )
+        )[0].after
+      ) {
+        expect(
+          await rows("select * from execution_alerts where project_id=$1", [p]),
+        ).toHaveLength(1);
+        expect(
+          await rows(
+            "select title from notifications where link=$1 and user_id=$2",
+            ["/projects/" + p + "/control?tab=live", ids.ownerA],
+          ),
+        ).toHaveLength(1);
+      }
+      await as(ids.ownerA);
+      expect(
+        await rows(
+          "select total from execution_snapshots where project_id=$1",
+          [p],
+        ),
+      ).toEqual([{ total: 1 }]);
+      await db.query(log, entry("start"));
+      await db.query(log, entry("output", { qty: 12 }));
+      expect(
+        await rows("select execution_portfolio($1)->0->>'achieved' as met", [
+          companyA,
+        ]),
+      ).toEqual([{ met: "1" }]);
+    } finally {
+      await db.exec("rollback");
+    }
+  });
+});

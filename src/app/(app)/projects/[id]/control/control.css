@@ -1,0 +1,137 @@
+.rb-control {
+  min-width: 0;
+  font-size: 14px;
+}
+.rb-control button,
+.rb-control summary {
+  cursor: pointer;
+}
+.rb-control button {
+  background: #132c4f;
+  border-radius: 7px;
+  color: white;
+  padding: 9px 14px;
+  line-height: 1.35;
+  font-size: 13px;
+  font-weight: 600;
+}
+.rb-control button:hover:enabled {
+  filter: brightness(1.22);
+}
+.rb-control button:disabled {
+  opacity: 0.46;
+  cursor: not-allowed;
+}
+.rb-control button.minor {
+  background: #eef2f7;
+  color: #1c3254;
+  border: 1px solid #dde5f0;
+}
+.rb-control button.danger {
+  color: #a32825;
+  background: #fff0ea;
+}
+.rb-control button.good {
+  background: #166e52;
+}
+.rb-control button.active {
+  background: #f2c16d;
+  color: #132744;
+}
+.rb-control input:not([type="checkbox"]),
+.rb-control select,
+.rb-control textarea {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  margin-top: 4px;
+  color: #0f1a2e;
+  background: #fff;
+  padding: 8px 9px;
+  border: 1px solid #ccd4df;
+  border-radius: 6px;
+  line-height: 1.4;
+  font-weight: 400;
+  font-size: 14px;
+}
+.rb-control input[type="checkbox"] {
+  accent-color: #166e52;
+}
+.rb-control label {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  font-weight: 600;
+  font-size: 12px;
+  color: #41536a;
+}
+.rb-control fieldset {
+  min-width: 0;
+}
+.rb-control summary {
+  font-weight: 650;
+  color: #243d63;
+  padding: 8px 0;
+}
+.rb-control th {
+  white-space: nowrap;
+}
+.rb-control .sub {
+  font-size: 12px;
+  color: #4a5568;
+  line-height: 1.65;
+}
+.rb-control .tag {
+  border-radius: 5px;
+  background: #edf2f7;
+  padding: 3px 7px;
+  font-size: 12px;
+  display: inline-block;
+}
+.rb-control .back {
+  color: #25436a;
+  font-weight: 600;
+  text-decoration: underline;
+}
+.rb-control .formgrid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(172px, 100%), 1fr));
+  align-items: end;
+}
+.rb-control .note {
+  border-left: 3px solid #cb8929;
+  background: #fff5df;
+  color: #7a4809;
+  font-size: 13px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+}
+.rb-control button.bar {
+  position: absolute;
+  border-radius: 4px;
+  padding: 0;
+  min-height: 15px;
+  min-width: 6px;
+  overflow: hidden;
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+}
+.rb-control .heat {
+  border-radius: 5px;
+  padding: 7px 10px;
+  font-size: 13px;
+  text-align: center;
+  font-weight: 600;
+  min-width: 60px;
+}
+.rb-control .over {
+  overflow: auto;
+  max-height: 36rem;
+}
+.rb-control :focus-visible {
+  outline: 3px solid #b77e27;
+  outline-offset: 2px;
+}
