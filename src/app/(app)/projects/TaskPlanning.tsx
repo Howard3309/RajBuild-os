@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useActionState } from "react";
+import type { Calendar } from "@/lib/work-calendar";
 import { Gantt } from "@/components/Gantt";
 import { dayOf, isOverdue } from "@/lib/schedule";
 import { calculateScheduleProposal, type ScheduleChange, type ScheduleMode, type ScheduledTask, type TaskDependency } from "@/lib/task-schedule";
@@ -13,6 +14,7 @@ const input = "w-full rounded-md border border-line bg-white px-3 py-2 text-sm f
 const label = "mb-1 block text-sm font-medium text-ink";
 
 export type ProjectTask = ScheduledTask & {
+  measured?: boolean;
   parent_task_id: string | null;
   title: string;
   description: string | null;
@@ -47,7 +49,7 @@ function TaskCreateForm({ projectId, tasks, members }: {
   members: { id: string; name: string; email: string }[];
 }) {
   const [state, action, pending] = useActionState<TaskActionState, FormData>(createProjectTask, undefined);
-  const parents = tasks.filter((task) => task.parent_task_id === null);
+  const parents = tasks.filter((task) => task.parent_task_id === null && !task.measured);
   return <form action={action} className="grid gap-3 p-5 sm:grid-cols-2">
     <input type="hidden" name="projectId" value={projectId} />
     <label className={label}>Task title
@@ -96,10 +98,10 @@ function TaskEditForm({ task, projectId, members, hasChildren }: {
         {members.map((member) => <option key={member.id} value={member.id}>{member.name || member.email}</option>)}
       </select>
     </label>
-    {hasChildren ? <>
+    {hasChildren || task.measured ? <>
       <input type="hidden" name="status" value={task.status} />
       <input type="hidden" name="progress" value={task.progress_pct} />
-      <div><span className={label}>Status</span><p className="py-2 text-sm capitalize">{task.status.replaceAll("_", " ")} · {task.progress_pct}% rolled up</p></div>
+      <div><span className={label}>Status</span><p className="py-2 text-sm capitalize">{task.status.replaceAll("_", " ")} · {task.progress_pct}% {task.measured?"verified by inspection":"rolled up"}</p></div>
     </> : <>
       <label className={label}>Status
         <select name="status" className={input} defaultValue={task.status}>
@@ -137,12 +139,17 @@ function DependencyForm({ projectId, tasks, dependencies }: {
         <option value="">Select task</option>{tasks.map((task) => <option key={task.id} value={task.id}>{task.title}</option>)}
       </select>
     </label>
-    <label className={label}>Starts after
+    <label className={label}>Predecessor
       <select name="predecessorId" required className={input} defaultValue="">
         <option value="">Select predecessor</option>
         {predecessors.map((task) => <option key={task.id} value={task.id}>{task.title}</option>)}
       </select>
     </label>
+    <label className={label}>Relationship<select name="linkType" className={input}>
+      <option value="FS">Finish → Start</option><option value="SS">Start → Start</option>
+      <option value="FF">Finish → Finish</option><option value="SF">Start → Finish</option>
+    </select></label>
+    <label className={label}>Lag (working days)<input className={input} type="number" min="0" max="365" defaultValue="0" name="lag"/></label>
     <div className="flex items-end gap-3">
       <button disabled={pending || tasks.length < 2} className="rounded-md bg-navy-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">      {pending ? "Adding..." : "Add dependency"}</button>
       <ActionResult state={state} />
@@ -184,11 +191,12 @@ function ChangePreview({ changes, tasks }: { changes: ScheduleChange[]; tasks: P
   </div>;
 }
 
-function ScheduleProposalForm({ task, tasks, dependencies, projectId, today }: {
+function ScheduleProposalForm({ calendar, task, tasks, dependencies, projectId, today }: {
   task: ProjectTask;
   tasks: ProjectTask[];
   dependencies: TaskDependency[];
   projectId: string;
+  calendar?:Calendar;
   today: string;
 }) {
   const [state, action, pending] = useActionState<TaskActionState, FormData>(submitScheduleProposal, undefined);
@@ -198,7 +206,7 @@ function ScheduleProposalForm({ task, tasks, dependencies, projectId, today }: {
   }, today);
   const [finish, setFinish] = useState(overdue ? today : task.end_date);
   const [mode, setMode] = useState<ScheduleMode>("shift");
-  const preview = calculateScheduleProposal(tasks, dependencies, task.id, finish, mode);
+  const preview = calculateScheduleProposal(tasks, dependencies, task.id, finish, mode,calendar);
   return <details className="border-t border-line">
     <summary className="cursor-pointer px-4 py-3 text-sm font-medium text-navy-700">
       {overdue ? "Overdue - propose revised finish" : "Propose revised finish"}
@@ -251,12 +259,13 @@ function ProposalDecisionForm({ proposal, projectId }: { proposal: TaskProposal;
   </form>;
 }
 
-export function TaskPlanning({ projectId, tasks, dependencies, proposals, members, today, canManage, canUpdate, canPropose, isOwner, milestones }: {
+export function TaskPlanning({ calendar, projectId, tasks, dependencies, proposals, members, today, canManage, canUpdate, canPropose, isOwner, milestones }: {
   projectId: string;
   tasks: ProjectTask[];
   dependencies: TaskDependency[];
   proposals: TaskProposal[];
   members: { id: string; name: string; email: string }[];
+  calendar?:Calendar;
   today: string;
   canManage: boolean;
   canUpdate: boolean;
@@ -293,16 +302,17 @@ export function TaskPlanning({ projectId, tasks, dependencies, proposals, member
         {orderedTasks.map((task) => {
           const hasChildren = (childCounts.get(task.id) ?? 0) > 0;
           const predecessorNames = dependencies.filter((dependency) => dependency.task_id === task.id)
-            .map((dependency) => taskNames.get(dependency.depends_on_task_id) ?? "Task");
+            .map((dependency) => (taskNames.get(dependency.depends_on_task_id) ?? "Task")+" · "+(dependency.link_type??"FS")+" +"+(dependency.lag_days??0)+"d");
           return <li key={task.id} className={task.parent_task_id ? "bg-surface/50" : ""}>
             <div className={`flex flex-wrap items-start justify-between gap-3 px-5 py-3 ${task.parent_task_id ? "pl-10" : ""}`}>
               <div>
                 <p className="font-semibold text-ink">{task.parent_task_id ? "Subtask: " : ""}{task.title}</p>
+                {task.measured&&<a className="text-sm font-semibold text-navy-700 underline" href={`/projects/${projectId}/site?tab=measure`}>Progress from inspected quantities →</a>}
                 <p className="text-xs text-ink-soft">
                   {members.find((member) => member.id === task.owner_user_id)?.name
                     || members.find((member) => member.id === task.owner_user_id)?.email
                     || "Assigned member"} · {task.start_date} – {task.end_date}
-                  {predecessorNames.length > 0 && ` · After ${predecessorNames.join(", ")}`}
+                  {predecessorNames.length > 0 && ` · Links ${predecessorNames.join(", ")}`}
                 </p>
               </div>
               <p className="text-sm capitalize text-ink-soft">{task.status.replaceAll("_", " ")} · {task.progress_pct}%</p>
@@ -328,14 +338,14 @@ export function TaskPlanning({ projectId, tasks, dependencies, proposals, member
                 <label className={label}>Correct finish<input type="date" name="endDate" required defaultValue={task.end_date} className={input} /></label>
                 <button className={smallButton}>Fix dates</button>
               </SmallForm>}
-              <SmallForm action={deleteProjectTask} projectId={projectId}>
+              {!task.measured&&<SmallForm action={deleteProjectTask} projectId={projectId}>
                 <input type="hidden" name="taskId" value={task.id} />
                 <button className="text-sm font-semibold text-crit underline" onClick={(event) => {
                   if (!confirm(`Delete ${task.title}${hasChildren ? " and its subtasks" : ""}?`)) event.preventDefault();
                 }}>Delete task</button>
-              </SmallForm>
+              </SmallForm>}
             </details>}
-            {canPropose && !hasChildren && task.status !== "completed" && <ScheduleProposalForm
+            {canPropose && !hasChildren && task.status !== "completed" && <ScheduleProposalForm calendar={calendar}
               task={task} tasks={tasks} dependencies={dependencies} projectId={projectId} today={today} />}
           </li>;
         })}
@@ -344,7 +354,7 @@ export function TaskPlanning({ projectId, tasks, dependencies, proposals, member
         projectId={projectId} className="flex justify-between gap-3 border-t border-line px-5 py-2 text-sm">
         <input type="hidden" name="taskId" value={d.task_id} />
         <input type="hidden" name="predecessorId" value={d.depends_on_task_id} />
-        <span>{taskNames.get(d.task_id)} starts after {taskNames.get(d.depends_on_task_id)}</span>
+        <span>{taskNames.get(d.depends_on_task_id)} → {taskNames.get(d.task_id)} · {d.link_type} +{d.lag_days}d</span>
         <button className="font-semibold text-crit underline">Remove</button>
       </SmallForm>)}
       {canManage && tasks.length > 1 && <DependencyForm projectId={projectId} tasks={tasks} dependencies={dependencies} />}

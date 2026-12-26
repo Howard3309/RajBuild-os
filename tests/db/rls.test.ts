@@ -7,24 +7,7 @@ import { PERMISSION_DEFS, ROLE_KEYS, ROLE_TEMPLATES } from "@/lib/permissions";
 const migrationsDir = path.resolve(__dirname, "../../supabase/migrations");
 
 // Minimal stand-in for Supabase's auth schema and roles so the real migrations run unmodified.
-const authStub = `
-create role anon nologin; create role authenticated nologin;
-alter default privileges in schema public grant all on tables to anon, authenticated;
-alter default privileges in schema public grant all on sequences to anon, authenticated;
-alter default privileges in schema public grant execute on functions to anon, authenticated;
-create schema storage;
-create table storage.buckets (id text primary key, name text, public boolean, file_size_limit bigint, allowed_mime_types text[]);
-create table storage.objects (id uuid primary key, bucket_id text, name text);
-alter table storage.objects enable row level security;
-grant usage on schema storage to authenticated;
-grant select, insert, update, delete on storage.objects to authenticated;
-create schema auth;
-create table auth.users (id uuid primary key default gen_random_uuid(), email text, raw_user_meta_data jsonb default '{}');
-create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
-create function auth.jwt() returns jsonb language sql stable as $$ select jsonb_build_object('email', current_setting('request.jwt.claim.email', true)) $$;
-grant usage on schema auth to authenticated;
-grant execute on function auth.uid(), auth.jwt() to authenticated;
-`;
+const authStub = readFileSync(path.join(__dirname,"auth-stub.sql"),"utf8");
 
 const existingLogin = "00000000-0000-0000-0000-0000000000e1";
 const ids = {
@@ -306,7 +289,22 @@ describe("operational modules", () => {
 
   it("labour attendance and notifications remain user or project scoped", async () => {
     await as(ids.ownerA);
-    await db.query("insert into labour_attendance (company_id,project_id,attendance_date,worker_name,worker_type,present,overtime_hours,wage_rate_paise,logged_by) values ($1,$2,'2026-12-15','Ravi Kumar','SKILLED',true,2,180000,$3)", [companyA,projA1,ids.ownerA]);
+    await db.query("insert into workers(company_id,project_id,code,name) values($1,$2,'RK1','Ravi Kumar'),($1,$2,'RK2','Ravi Kumar')",[companyA,projA1]);
+    await db.query(`insert into labour_attendance (company_id,project_id,attendance_date,worker_id,worker_name,worker_type,present,overtime_hours,overtime_paise,wage_rate_paise,logged_by)
+      select company_id,project_id,'2026-12-15',id,name,'SKILLED',true,2,25000,180000,auth.uid() from workers where project_id=$1`, [projA1]);
+    const entries=await rows<{id:string;earned_paise:number}>("select id,earned_paise from labour_costs where project_id=$1",[projA1]);
+    expect(entries.map(e=>e.earned_paise)).toEqual([205000,205000]);
+    const args=[entries[0].id];
+    for (const change of ["present=false","overtime_hours=25","overtime_paise=0","overtime_hours='NaN'"]) {
+      expect(await fails("update labour_attendance set "+change+" where id=$1",args)).toMatch(/valid_overtime/);
+    }
+    const wage=`insert into wage_entries(company_id,project_id,attendance_id,period_start,period_end,gross_paise,net_paise)
+      select company_id,project_id,id,attendance_date,attendance_date,$2,$2 from labour_attendance where id=$1`;
+    expect(await fails(wage,[...args,180000])).toMatch(/does not match/);
+    await db.query(wage,[...args,205000]);
+    expect(await fails(wage,[...args,205000])).toMatch(/one_daily_wage/);
+    expect(await fails("update labour_attendance set wage_rate_paise=1 where id=$1",args)).toMatch(/locked/);
+    expect(await rows("select reconciliation from labour_costs where id=$1",args)).toEqual([{reconciliation:"MATCHED"}]);
     await as(ids.ownerB);
     expect((await rows("select 1 from labour_attendance")).length).toBe(0);
     expect((await rows("select 1 from notifications")).length).toBe(0);
@@ -350,6 +348,8 @@ describe("stock availability", () => {
     expect(await fails(sql,[...args,"ISSUE",-11])).toMatch(/Insufficient stock/);
     await db.query(sql,[...args,"ISSUE",-10]);
     expect(await fails(sql,[...args,"ADJUSTMENT",-1])).toMatch(/Insufficient stock/);
+    await db.query(sql,[...args,"ADJUSTMENT",2.375]);
+    expect(await rows("select balance::text::float8 as balance from inventory_balances where id=$1",[item.id])).toEqual([{balance:2.375}]);
     expect(await fails("update stock_movements set quantity=1")).toMatch(/permission denied/);
   });
 });
@@ -546,6 +546,17 @@ describe("controls and task gaps", () => {
       expect(await failsInTransaction(po, [companyA, p.id, request.id, vendor.id, 100001])).toMatch(/exceed the project budget/);
       expect(await failsInTransaction(po, [companyA, p.id, request.id, vendor.id, 100000])).toBeNull();
 
+      await db.query(po,[companyA,p.id,request.id,vendor.id,60000]);
+      const [contractor]=await rows<{id:string}>("insert into contractors(company_id,name,trade_category) values ($1,'Controls builder','Civil') returning id",[companyA]);
+      const work = `insert into work_orders(company_id,project_id,contractor_id,work_order_number,title,contract_value_paise,status)
+        values ($1,$2,$3,'W01','Foundation',$4,'ISSUED')`;
+      const params=[companyA,p.id,contractor.id];
+      expect(await failsInTransaction(work,[...params,40001])).toMatch(/exceed the project budget/);
+      await db.query(work,[...params,40000]);
+      expect(await rows("select entry->>'committed' as total from jsonb_array_elements(dashboard_finance($1)) entry where entry->>'id'=$2",[companyA,p.id])).toEqual([{total:"100000"}]);
+      await admin();
+      expect(await failsInTransaction("update boq_cost_heads set revised_budget_paise=revised_budget_paise-1 where project_id=$1 and revised_budget_paise>0",[p.id])).toMatch(/exceed the project budget/);
+      await as(ids.ownerA);
       const [task] = await rows<{ id: string }>(`insert into project_tasks(company_id,project_id,title,owner_user_id,start_date,end_date,created_by)
         values ($1,$2,'Only task',$3,'2027-01-01','2027-01-10',$3) returning id`, [companyA, p.id, ids.ownerA]);
       expect(await failsInTransaction("update projects set status='completed' where id=$1", [p.id])).toMatch(/progress must be 100 percent/);
@@ -685,9 +696,9 @@ describe("live dashboard", () => {
       await db.query(`insert into payment_requests(company_id,project_id,cost_head_id,vendor_id,
         bill_number,work_description,taxable_paise,gst_rate_percent,supply_type,cgst_paise,sgst_paise,
         total_gst_paise,gross_invoice_paise,tds_section,tds_rate_percent,tds_paise,
-        retention_percent,retention_paise,net_payable_paise,submitted_by_user_id,status)
+        retention_percent,retention_paise,net_payable_paise,submitted_by_user_id,status,transferred_paise,paid_by_user_id,paid_at,utr_reference)
         select $1,$2,(select id from boq_cost_heads where project_id=$2 limit 1),$3,
-        s,'Test',100*n,18,'INTRA_STATE',9*n,9*n,18*n,118*n,'NONE',0,0,5,5*n,113*n,$4,s
+        s,'Test',100*n,18,'INTRA_STATE',9*n,9*n,18*n,118*n,'NONE',0,0,5,5*n,113*n,$4,s,case when n=1 then 113 end,case when n=1 then $4::uuid end,case when n=1 then now() end,case when n=1 then 'DASH01' end
         from (values ('PAID',1),('APPROVED',2),('PENDING_APPROVAL',3),('REJECTED',4)) t(s,n)`,
         [companyA,project.id,vendor.id,ids.ownerA]);
       const [req] = await rows<{id:string}>(`insert into purchase_requests(company_id,project_id,title,requested_by)
@@ -808,4 +819,166 @@ describe("site monitoring", () => {
       expect(await read()).toEqual([]);
     } finally { await db.exec("rollback"); }
   });
+});
+
+describe("bank transfer reconciliation",()=>{
+  it("matches invoice net after deductions and blocks duplicate transfers and repeat payments",async()=>{
+    await as(ids.ownerA);
+    await db.exec("begin");
+    try {
+      const [project]=await rows<{id:string}>("insert into projects(company_id,code,name,contract_value_paise) values ($1,'BANK','Bank test',100000) returning id",[companyA]);
+      await admin();
+      const bills=await rows<{id:string}>(`insert into payment_requests(company_id,project_id,cost_head_id,vendor_id,bill_number,work_description,taxable_paise,gst_rate_percent,supply_type,cgst_paise,sgst_paise,total_gst_paise,gross_invoice_paise,tds_section,tds_rate_percent,tds_paise,retention_percent,retention_paise,net_payable_paise,submitted_by_user_id)
+        select $1,$2,(select id from boq_cost_heads where project_id=$2 order by revised_budget_paise desc limit 1),
+          (select id from vendors where company_id=$1 limit 1),'BANK-'||n,'Steel',100,18,'INTRA_STATE',9,9,18,118,'194C_COMPANY',2,2,5,5,111,$3
+        from generate_series(1,2) n returning id`,[companyA,project.id,ids.adminA]);
+      await as(ids.ownerA);
+      const pay="select mark_payment_paid($1,$2,$3)";
+      expect(await failsInTransaction(pay,[bills[0].id,"BANK01",111])).toMatch(/not approved/);
+      for(const bill of bills) await db.query("select decide_payment_request($1,'APPROVED','Verified')",[bill.id]);
+      expect(await failsInTransaction(pay,[bills[0].id,"BANK01",118])).toMatch(/differs from invoice/);
+      await db.query(pay,[bills[0].id,"bank01",111]);
+      expect(await failsInTransaction(pay,[bills[0].id,"BANK02",111])).toMatch(/not approved/);
+      expect(await failsInTransaction(pay,[bills[1].id,"BANK01",111])).toMatch(/company_payment_reference/);
+      expect(await rows("select status,transferred_paise from payment_requests where project_id=$1 order by status",[project.id])).toEqual([
+        {status:"APPROVED",transferred_paise:null},{status:"PAID",transferred_paise:111},
+      ]);
+    } finally {await db.exec("rollback");}
+  });
+});
+
+describe("project monitoring",()=>{
+ it("locks versions, records status dates and history and isolates sites",async()=>{
+  await as(ids.ownerA);
+  await db.exec("begin");
+  try{
+   const [p]=await rows<{id:string}>("insert into projects(company_id,code,name) values($1,'MON','Monitoring') returning id",[companyA]);
+   const scope=[companyA,p.id];
+   const [t]=await rows<{id:string}>("insert into project_tasks(company_id,project_id,title,owner_user_id,start_date,end_date,created_by) values($1,$2,'Slab',auth.uid(),'2027-01-04','2027-01-08',auth.uid()) returning id",scope);
+   const freeze="select freeze_schedule($1,$2,'Approved') as version";
+   expect(await rows(freeze,scope)).toEqual([{version:1}]);
+   await db.query("select correct_task_dates($1,'2027-01-04','2027-01-10')",[t.id]);
+   expect(await rows(freeze,scope)).toEqual([{version:2}]);
+   expect(await rows("select tasks->0->>'end_date' as finish from schedule_baselines where project_id=$1 order by version",[p.id])).toEqual([{finish:"2027-01-08"},{finish:"2027-01-10"}]);
+   expect(await failsInTransaction("delete from schedule_baselines")).toMatch(/permission denied/);
+   await admin();
+   expect(await failsInTransaction("update schedule_baselines set label='changed'")).toMatch(/immutable/);
+   await as(ids.ownerA);
+   await db.query("select update_project_task($1,$2,$3,'Slab',null,auth.uid(),'completed',100::smallint)",[...scope,t.id]);
+   expect(await rows("select actual_start is not null and actual_finish=actual_start as ok from project_tasks where id=$1",[t.id])).toEqual([{ok:true}]);
+   expect(await rows("select progress_pct from task_observations where task_id=$1 order by id",[t.id])).toEqual([{progress_pct:0},{progress_pct:100}]);
+   await db.query("select record_actuals($1,$2,$3,current_date-5,current_date-1)",[...scope,t.id]);
+   expect(await failsInTransaction("select record_actuals($1,$2,$3,current_date-5,current_date+2)",[...scope,t.id])).toMatch(/Actual dates/);
+   await as(ids.ownerB);
+   expect(await rows("select * from schedule_baselines")).toEqual([]);
+   expect(await rows("select * from task_observations where project_id=$1",[p.id])).toEqual([]);
+   expect(await failsInTransaction(freeze,scope)).toMatch(/owner/);
+  }finally{await db.exec("rollback");}
+ });
+ it("checks types, lag and holiday changes against approved dates",async()=>{
+  await as(ids.ownerA);
+  await db.exec("begin");
+  try{
+   const scope=[companyA,projA1];
+   const [a,b]=await rows<{id:string}>(`insert into project_tasks(company_id,project_id,title,owner_user_id,start_date,end_date,created_by)
+    values($1,$2,'Alpha',auth.uid(),'2027-01-04','2027-01-08',auth.uid()),($1,$2,'Beta',auth.uid(),'2027-01-05','2027-01-09',auth.uid()) returning id`,scope);
+   const sql="insert into task_dependencies(company_id,project_id,depends_on_task_id,task_id,link_type,lag_days) values($1,$2,$3,$4,$5,1)";
+   for(const kind of ["SS","FF","SF"])expect(await failsInTransaction(sql,[...scope,a.id,b.id,kind])).toBeNull();
+   expect(await failsInTransaction(sql,[...scope,a.id,b.id,"FS"])).toMatch(/dependency/);
+   await db.query(sql,[...scope,a.id,b.id,"SS"]);
+   expect(await failsInTransaction("select set_work_calendar($1,$2,array[1,2,3,4,5],array['2027-01-05'::date])",scope)).toMatch(/break a dependency/);
+  }finally{await db.exec("rollback");}
+ });
+});
+
+describe("field execution and resource planning",()=>{
+ const insert=async(sql:string,args:unknown[])=>(await rows<{id:string}>(sql+" returning id",args))[0].id;
+ async function seed(){
+  await as(ids.ownerA);
+  const p=await insert("insert into projects(company_id,code,name,status,start_date,contract_value_paise) values($1,'FIELD','Field test','active',current_date-9,100000)",[companyA]);
+  const args=[companyA,p];
+  await db.query("insert into project_members(company_id,project_id,user_id,role_id) values($1,$2,$3,$4)",[...args,ids.engA,role.site_engineer]);
+  const t=await insert("insert into project_tasks(company_id,project_id,title,owner_user_id,created_by,start_date,end_date) values($1,$2,'Blockwork',auth.uid(),auth.uid(),current_date-7,current_date+14)",args);
+  const l=await insert("insert into site_locations(company_id,project_id,tower,block,floor_name,unit_name) values($1,$2,'Tower A','A','3','301')",args);
+  const c=await insert("insert into contractors(company_id,name,trade_category) values($1,'Mason Co','Masonry')",[companyA]);
+  await db.query("insert into activity_scopes(company_id,project_id,task_id,location_id,head_id,contractor_id,planned_qty,uom,checklist) values($1,$2,$3,$4,(select id from boq_cost_heads where project_id=$2 limit 1),$5,10,'m2',array['Quality','Dimensions'])",[...args,t,l,c]);
+  return [...args,t];
+ }
+ it("requires another inspector, enforces evidence isolation and derives verified progress",async()=>{
+  await db.exec("begin");try{
+   const [cid,pid,task]=await seed();
+   await admin();
+   await db.query("update projects set created_at=now()-interval '10 days' where id=$1",[pid]);
+   await as(ids.engA);
+   const scope=[cid,pid,task];
+   const photo=[cid,pid,ids.engA,"test.jpg"].join("/");
+   await db.query("insert into storage.objects(id,bucket_id,name) values(gen_random_uuid(),'site-evidence',$1)",[photo]);
+   const submit="insert into site_measurements(company_id,project_id,task_id,quantity,work_date,note,photo_path,latitude,longitude,accuracy_m,located_at) values($1,$2,$3,4,current_date-1,'First run',$4,17.2,78.2,5,now())";
+   await db.query(submit,[...scope,photo]);
+   const [entry]=await rows<{id:string}>("select id from site_measurements where task_id=$1",[task]);
+   const args=[cid,pid,entry.id];
+   const approve="select inspect_measurement($1,$2,$3,true,array[1,2],'Verified on site')";
+   expect(await failsInTransaction(approve,args)).toMatch(/different engineer/);
+   const manual="select update_project_task($1,$2,$3,'Blockwork',null,$4,'completed',100::smallint)";
+   expect(await failsInTransaction(manual,[...scope,ids.ownerA])).toMatch(/inspection/);
+   const add="insert into site_measurements(company_id,project_id,task_id,quantity,work_date,note) values($1,$2,$3,$4,current_date-1,'Further work')";
+   expect(await failsInTransaction(add,[...scope,7])).toMatch(/balance/);
+   await as(ids.ownerB);
+   expect(await rows("select id from site_measurements")).toEqual([]);
+   expect(await rows("select name from storage.objects where name=$1",[photo])).toEqual([]);
+   expect(await failsInTransaction(approve,args)).toMatch(/permission/);
+   await as(ids.ownerA);
+   expect(await failsInTransaction(approve.replace("[1,2]","[1]"),args)).toMatch(/every inspection/);
+   expect(await rows("select 1 from missing_site_reports where project_id=$1 and report_date=current_date-1",[pid])).toHaveLength(1);
+   await db.query(approve,args);
+   expect(await rows("select 1 from missing_site_reports where project_id=$1 and report_date=current_date-1",[pid])).toHaveLength(0);
+   expect(await failsInTransaction(approve,args)).toMatch(/already decided/);
+   expect(await rows("select progress_pct from project_tasks where id=$1",[task])).toEqual([{progress_pct:40}]);
+   await as(ids.engA);
+   await db.query(add,[...scope,6]);
+   await as(ids.ownerA);
+   const [second]=await rows<{id:string}>("select id from site_measurements where task_id=$1 and decision='pending'",[task]);
+   await db.query(approve,[cid,pid,second.id]);
+   expect(await rows("select status,actual_finish=current_date-1 as ok from project_tasks where id=$1",[task])).toEqual([{status:"completed",ok:true}]);
+   expect(await rows("select verified::int from contractor_output($1,$2)",[cid,pid])).toEqual([{verified:10}]);
+  }finally{await db.exec("rollback");}
+ });
+ it("levels hours around holidays, rolls back shortages and matches logged hours to attendance",async()=>{
+  await db.exec("begin");try{
+   const scope=await seed(),[cid,pid,task]=scope;
+   const worker=await insert("insert into workers(company_id,project_id,code,name) values($1,$2,'W1','Sita')",[cid,pid]);
+   await db.query("select set_work_calendar($1,$2,array[1,2,3,4,5,6,7],array[current_date-2])",[cid,pid]);
+   const schedule="select allocate_hours($1,$2,$3,$4,null,current_date-3,$5,true) as slots";
+   expect(await rows(schedule,[...scope,worker,12])).toEqual([{slots:2}]);
+   expect(await failsInTransaction(schedule,[...scope,worker,500])).toMatch(/Insufficient/);
+   const entries=await rows<{id:string;hours:number;ago:number}>("select id,hours::int,current_date-work_date ago from resource_bookings where project_id=$1 order by work_date",[pid]);
+   expect(entries.map(b=>[b.ago,b.hours])).toEqual([[3,8],[1,4]]);
+   const log="select log_resource_hours($1,$2,$3,7)";
+   const args=[cid,pid,entries[0].id];
+   expect(await failsInTransaction(log,args)).toMatch(/attendance/);
+   await db.query("insert into labour_attendance(company_id,project_id,worker_id,worker_name,worker_type,attendance_date,present,wage_rate_paise,logged_by) values($1,$2,$3,'Sita','SKILLED',current_date-3,true,80000,auth.uid())",[cid,pid,worker]);
+   await db.query(log,args);
+   expect(await failsInTransaction(log,args)).toMatch(/already recorded/);
+   expect(await failsInTransaction("update labour_attendance set present=false where worker_id=$1",[worker])).toMatch(/hours/);
+   expect(await rows("select hours::int from contractor_output($1,$2) where task_id=$3",scope)).toEqual([{hours:7}]);
+   const machine=await insert("insert into site_equipment(company_id,project_id,code,name,capacity) values($1,$2,'J1','Excavator',6)",[cid,pid]);
+   await db.query("select allocate_hours($1,$2,$3,null,$4,current_date-1,6,false)",[cid,pid,task,machine]);
+   expect(await failsInTransaction("select allocate_hours($1,$2,$3,null,$4,current_date-1,1,false)",[...scope,machine])).toMatch(/Insufficient/);
+   await as(ids.ownerB);
+   expect(await rows("select id from resource_bookings where project_id=$1",[pid])).toEqual([]);
+   expect(await failsInTransaction(schedule,[...scope,worker,2])).toMatch(/permission/);
+   expect(await rows("select daily_inputs($1,$2,current_date) as v",[cid,pid])).toEqual([{v:null}]);
+  }finally{await db.exec("rollback");}
+ });
+ it("deducts task issues from physical stock and includes them in the auto DPR",async()=>{
+  await db.exec("begin");try{
+   const scope=await seed(),[cid,pid]=scope;
+   const item=await insert("insert into inventory_items(company_id,project_id,sku,name,unit) values($1,$2,'BB','Block','nos')",[cid,pid]);
+   await db.query("insert into material_requirements(company_id,project_id,task_id,item_id,quantity,needed_on) values($1,$2,$3,$4,300,current_date)",[...scope,item]);
+   await db.query("insert into stock_movements(company_id,project_id,item_id,actor_id,movement_type,quantity) values($1,$2,$3,auth.uid(),'RECEIPT',100)",[cid,pid,item]);
+   await db.query("insert into stock_movements(company_id,project_id,task_id,item_id,actor_id,movement_type,quantity) values($1,$2,$3,$4,auth.uid(),'ISSUE',-80)",[...scope,item]);
+   expect(await rows("select balance::int from inventory_balances where id=$1",[item])).toEqual([{balance:20}]);
+   expect(await rows("select daily_inputs($1,$2,(now() at time zone 'Asia/Kolkata')::date)->'materials'->0->>'qty' as qty",[cid,pid])).toEqual([{qty:"80.000"}]);
+  }finally{await db.exec("rollback");}
+ });
 });

@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { attendanceSchema } from "@/lib/attendance";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { requireSession } from "@/lib/session";
@@ -124,27 +125,41 @@ export async function recordStockMovement(_prev: OperationState, form: FormData)
   return { ok: true, message: "Stock movement recorded." };
 }
 
-export async function recordAttendance(_prev: OperationState, form: FormData): Promise<OperationState> {
+export async function registerWorker(_prev: OperationState, form: FormData): Promise<OperationState> {
   const s = await requireSession();
   if (s.mode === "demo") return { error: "Demo mode is read-only." };
   const parsed = z.object({
-    projectId: uuid, attendanceDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-    workerName: z.string().trim().min(2).max(160),
-    workerType: z.enum(["SKILLED","UNSKILLED","SUPERVISOR","CONTRACTOR"]),
-    present: z.enum(["true","false"]).transform((v) => v === "true"),
-    overtimeHours: z.coerce.number().min(0).finite(),
-    wageRateRupees: z.coerce.number().min(0).finite(),
+    projectId: uuid,
+    name: z.string().trim().min(2).max(160),
+    code: z.string().trim().toUpperCase().regex(/^[A-Z0-9][A-Z0-9_-]{0,39}$/, "Use a unique worker code of up to 40 letters, digits, underscores or hyphens."),
   }).safeParse(Object.fromEntries(form));
+  if (!parsed.success) return {error: parsed.error.issues[0].message};
+  const {projectId, name, code} = parsed.data;
+  if (!can(s.grants,"labour.manage",projectId)) return {error:"You cannot register workers here."};
+  const db = await createSupabaseServerClient();
+  const {error} = await db.from("workers").insert({company_id:s.company.id,project_id:projectId,name,code});
+  if (error) return {error:error.code==="23505" ? "This worker code is already registered on this project." : "Could not register worker."};
+  revalidatePath("/labour");
+  return {ok:true,message:"Worker registered."};
+}
+
+export async function recordAttendance(_prev: OperationState, form: FormData): Promise<OperationState> {
+  const s = await requireSession();
+  if (s.mode === "demo") return { error: "Demo mode is read-only." };
+  const parsed = attendanceSchema.safeParse(Object.fromEntries(form));
   if (!parsed.success) return { error: parsed.error.issues[0].message };
-  if (!can(s.grants, "labour.manage", parsed.data.projectId)) return { error: "You cannot record labour attendance." };
+  const a = parsed.data;
   const supabase = await createSupabaseServerClient();
+  const {data:worker} = await supabase.from("workers").select("project_id,name")
+    .eq("company_id",s.company.id).eq("id",a.workerId).single();
+  if (!worker || !can(s.grants,"labour.manage",worker.project_id)) return {error:"Worker unavailable for this project."};
   const { error } = await supabase.from("labour_attendance").upsert({
-    company_id: s.company.id, project_id: parsed.data.projectId, attendance_date: parsed.data.attendanceDate,
-    worker_name: parsed.data.workerName, worker_type: parsed.data.workerType, present: parsed.data.present,
-    overtime_hours: parsed.data.overtimeHours, wage_rate_paise: rupeesToPaise(parsed.data.wageRateRupees),
-    logged_by: s.user.id,
-  }, { onConflict: "project_id,attendance_date,worker_name" });
-  if (error) return { error: "The attendance record could not be saved." };
+    company_id:s.company.id, project_id:worker.project_id, attendance_date:a.attendanceDate,
+    worker_id:a.workerId, worker_name:worker.name, worker_type:a.workerType, present:a.present,
+    overtime_hours:a.overtimeHours, overtime_paise:a.overtimeRupees, wage_rate_paise:a.wageRateRupees,
+    logged_by:s.user.id,
+  }, {onConflict:"project_id,attendance_date,worker_id"});
+  if (error) return {error:"Could not save attendance. Check for a linked wage or another timekeeper’s entry."};
   revalidatePath("/labour");
   return { ok: true, message: "Attendance recorded." };
 }

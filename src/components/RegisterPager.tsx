@@ -3,8 +3,8 @@ import { PAGE_SIZE } from "@/lib/pagination";
 
 type Props = {
   label: string;
-  path: "/payments" | "/budgets" | "/dprs";
-  field: "page" | "heads" | "revisions";
+  path: "/payments" | "/budgets" | "/dprs" | "/procurement" | "/inventory" | "/labour";
+  field: "page" | "heads" | "revisions" | "items" | "movements" | "requests" | "orders";
   page: number;
   total: number;
   other?: Record<string, number | string>;

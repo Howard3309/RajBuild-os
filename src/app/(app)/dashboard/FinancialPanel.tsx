@@ -43,7 +43,7 @@ export async function FinancialPanel({ companyId }: { companyId: string }) {
         <caption className="sr-only">Budget use and vendor bills by project, in rupees</caption>
         <thead className="bg-surface text-xs text-ink-soft"><tr>
           <th className="px-5 py-3 text-left">Project</th>
-          {["Budget used", "Revised budget", "Billed before GST", "Paid", "Awaiting payment", "Pending approval"].map(h =>
+          {["Budget used", "Revised budget", "Open commitments", "Billed before GST", "Paid", "Awaiting payment", "Pending approval"].map(h =>
             <th className="px-4 py-3" key={h}>{h}</th>)}
         </tr></thead>
         <tbody className="divide-y divide-line">{rows.map(row => {
@@ -58,15 +58,15 @@ export async function FinancialPanel({ companyId }: { companyId: string }) {
               <span className={over ? "font-bold text-crit" : ""}>{pct}%{over && " · Over"}</span>
               <progress aria-label={`${row.name} budget used`} className={`mt-1 block h-2 w-24 ${over ? "accent-crit" : pct >= 85 ? "accent-warn" : "accent-ok"}`} max={100} value={Math.min(100,pct)}/>
             </>}</td>
-            {([row.budget,row.billed,row.paid,row.due,row.pending]).map((value,i) =>
-              <td key={i} className="px-4 py-3">{value === null ? "Not set" : exactINR(value)}</td>)}
+            {([row.budget,row.committed,row.billed,row.paid,row.due,row.pending]).map((value,i) =>
+              <td key={i} className="px-4 py-3">{value == null ? (i===1 ? "—" : "Not set") : exactINR(value)}</td>)}
           </tr>;
         })}</tbody>
       </table>
     </div>
     <footer className="space-y-1 border-t border-line px-5 py-3 text-xs leading-relaxed text-ink-soft">
       {t.orderCount > 0 && <p><Link href="/procurement" className="font-semibold underline">Open purchase orders</Link> · {exactINR(t.orders)} across {t.orderCount} projects with order access. Orders may overlap with invoices and are shown separately.</p>}
-      <p>Budget use compares approved and paid bills before GST with revised BOQ. Net amounts include GST and deduct TDS and retention. Labour wages and work orders are excluded.</p>
+      <p>Budget use compares approved and paid bills before GST with revised BOQ. Net amounts include GST and deduct TDS and retention. Open commitments include active purchase and work orders when both are visible. Compare them separately with the budget because invoices can overlap. Labour wages are excluded.</p>
     </footer>
   </Panel>;
 }

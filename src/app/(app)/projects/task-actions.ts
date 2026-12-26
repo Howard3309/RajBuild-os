@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { allOptions } from "@/lib/pagination";
 import { z } from "zod";
 import { requireSession } from "@/lib/session";
 import { can } from "@/lib/permissions";
@@ -25,6 +26,7 @@ function scheduleError(message: string) {
   if (/Only an owner|Reopen the project|Correct the subtasks/.test(message)) return message;
   if (message.includes("earlier tasks")) return "Finish the earlier tasks first.";
   if (message.includes("break a dependency")) return "Those dates would break a dependency on the parent task.";
+  if(message.includes("dependency type"))return message;
   if (message.includes("cycle")) return "That dependency would create a loop.";
   if (message.includes("start after its predecessor")) return "The task must start after its predecessor finishes.";
   return "The task could not be saved. Check your project access and try again.";
@@ -52,6 +54,7 @@ export async function createProjectTask(_prev: TaskActionState, form: FormData):
     created_by: session.user.id,
   });
   if (error) return { error: scheduleError(error.message) };
+  revalidatePath("/dashboard");
   revalidatePath(`/projects/${task.projectId}`);
   return { ok: true, message: task.parentTaskId ? "Subtask added." : "Task added." };
 }
@@ -88,6 +91,7 @@ export async function updateProjectTask(_prev: TaskActionState, form: FormData):
     p_progress: progress,
   });
   if (error) return { error: scheduleError(error.message) };
+  revalidatePath("/dashboard");
   revalidatePath(`/projects/${task.projectId}`);
   return { ok: true, message: "Task updated." };
 }
@@ -99,6 +103,7 @@ export async function addTaskDependency(_prev: TaskActionState, form: FormData):
     projectId: uuid,
     taskId: uuid,
     predecessorId: uuid,
+    linkType:z.enum(["FS","SS","FF","SF"]).default("FS"), lag:z.coerce.number().int().min(0).max(365).default(0),
   }).safeParse(Object.fromEntries(form));
   if (!parsed.success) return { error: parsed.error.issues[0].message };
   const { projectId, taskId, predecessorId } = parsed.data;
@@ -109,10 +114,11 @@ export async function addTaskDependency(_prev: TaskActionState, form: FormData):
     company_id: session.company.id,
     project_id: projectId,
     task_id: taskId,
-    depends_on_task_id: predecessorId,
+    depends_on_task_id: predecessorId,link_type:parsed.data.linkType,lag_days:parsed.data.lag,
     created_by: session.user.id,
   });
   if (error) return { error: scheduleError(error.message) };
+  revalidatePath("/dashboard");
   revalidatePath(`/projects/${projectId}`);
   return { ok: true, message: "Dependency added." };
 }
@@ -136,12 +142,13 @@ export async function submitScheduleProposal(_prev: TaskActionState, form: FormD
   }
 
   const db = await createSupabaseServerClient();
-  const [tasks, dependencies] = await Promise.all([
-    db.from("project_tasks").select("id,parent_task_id,status,start_date,end_date").eq("company_id", session.company.id).eq("project_id", projectId),
-    db.from("task_dependencies").select("task_id,depends_on_task_id").eq("company_id", session.company.id).eq("project_id", projectId),
+  const [tasks, dependencies,calendar] = await Promise.all([
+    allOptions((start,end)=>db.from("project_tasks").select("id,parent_task_id,status,start_date,end_date,actual_start",{count:"exact"}).eq("company_id",session.company.id).eq("project_id",projectId).order("id").range(start,end)),
+    allOptions((start,end)=>db.from("task_dependencies").select("task_id,depends_on_task_id,link_type,lag_days",{count:"exact"}).eq("company_id",session.company.id).eq("project_id",projectId).order("task_id").order("depends_on_task_id").range(start,end)),
+    db.from("schedule_calendars").select("weekdays,holidays").eq("company_id",session.company.id).eq("project_id",projectId).maybeSingle(),
   ]);
-  if (tasks.error || dependencies.error) return { error: "The project schedule could not be loaded." };
-  const result = calculateScheduleProposal(tasks.data ?? [], dependencies.data ?? [], taskId, proposedFinish, mode);
+  if(calendar.error)return {error:"Could not load working calendar."};
+  const result=calculateScheduleProposal(tasks,dependencies,taskId,proposedFinish,mode,calendar.data??undefined);
   if (!result.ok) return { error: result.error };
   const { error } = await db.from("task_schedule_proposals").insert({
     company_id: session.company.id,
@@ -156,6 +163,7 @@ export async function submitScheduleProposal(_prev: TaskActionState, form: FormD
   if (error) return { error: error.code === "23505"
     ? "A schedule proposal is already pending for this task."
     : "The schedule proposal could not be submitted. Refresh and try again." };
+  revalidatePath("/dashboard");
   revalidatePath(`/projects/${projectId}`);
   return { ok: true, message: "Schedule proposal submitted for owner approval." };
 }
@@ -183,6 +191,7 @@ export async function decideScheduleProposal(_prev: TaskActionState, form: FormD
   if (error) return { error: error.message.includes("changed after") || error.message.includes("dependency")
     ? "The schedule changed or no longer satisfies its dependencies. Refresh and submit a new proposal."
     : "The schedule decision could not be saved." };
+  revalidatePath("/dashboard");
   revalidatePath(`/projects/${parsed.data.projectId}`);
   return { ok: true, message: parsed.data.decision === "approved" ? "Schedule approved and updated." : "Schedule proposal rejected." };
 }
@@ -196,8 +205,8 @@ async function taskRpc(form: FormData, fn: string, args: (value: Record<string, 
   const db = await createSupabaseServerClient();
   const { error } = await db.rpc(fn, args(Object.fromEntries(form) as Record<string, string>));
   if (error) return { error: scheduleError(error.message) };
-  revalidatePath(`/projects/${projectId.data}`);
   revalidatePath("/dashboard");
+  revalidatePath(`/projects/${projectId.data}`);
   return { ok: true, message };
 }
 
@@ -224,6 +233,33 @@ export async function removeTaskDependency(_prev: TaskActionState, form: FormDat
   const { error } = await db.from("task_dependencies").delete().eq("company_id", session.company.id)
     .eq("project_id", projectId).eq("task_id", taskId).eq("depends_on_task_id", predecessorId);
   if (error) return { error: scheduleError(error.message) };
+  revalidatePath("/dashboard");
   revalidatePath(`/projects/${projectId}`);
   return { ok: true, message: "Dependency removed." };
+}
+
+export async function saveMonitoring(_prev:TaskActionState,form:FormData):Promise<TaskActionState>{
+ const s=await requireSession();
+ const pid=form.get("projectId"), action=form.get("action");
+ if(s.mode!=="live"||typeof pid!=="string"||!uuid.safeParse(pid).success)return {error:"Select a live project."};
+ const db=await createSupabaseServerClient();
+ const scope={pid,cid:s.company.id};
+ let result;
+ if(action==="baseline"){
+   const title=String(form.get("label")??"").trim();
+   if(!title||title.length>100)return {error:"Enter a short baseline label."};
+   result=await db.rpc("freeze_schedule",{...scope,title});
+ }else if(action==="calendar"){
+   const days=form.getAll("day").map(Number);
+   const offdays=[...new Set(String(form.get("holidays")??"").split(/[,\s]+/).filter(Boolean))];
+   if(!days.length||days.some(d=>!Number.isInteger(d)||d<1||d>7)||offdays.length>366||offdays.some(d=>!date.safeParse(d).success))return {error:"Choose working days and use YYYY-MM-DD for each holiday."};
+   result=await db.rpc("set_work_calendar",{...scope,days,offdays});
+ }else if(action==="actual"){
+   const tid=form.get("taskId"),started=form.get("start"),finished=form.get("finish")||null;
+   if(!uuid.safeParse(tid).success||!date.safeParse(started).success||(finished&&!date.safeParse(finished).success))return {error:"Enter valid actual dates."};
+   result=await db.rpc("record_actuals",{...scope,tid,started,finished});
+ }else return {error:"Unknown monitoring action."};
+ if(result.error)return {error:/^(Calendar would|Actual dates|Add tasks|Only a company|Manager required|Reopen the project)/.test(result.error.message)?result.error.message:"Could not save. Check your access and project status."};
+ revalidatePath("/dashboard");revalidatePath("/projects/"+pid);
+ return {ok:true,message:action==="baseline"?"Baseline locked.":"Changes saved."};
 }
