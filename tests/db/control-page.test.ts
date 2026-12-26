@@ -4,7 +4,10 @@ import { PGlite } from "@electric-sql/pglite";
 import { readFileSync, readdirSync } from "node:fs";
 import { blank, newJob } from "@/lib/control/schedule";
 import ControlPage from "@/app/(app)/projects/[id]/control/page";
-import { submitControl } from "@/app/(app)/projects/[id]/control/actions";
+import {
+  publishedRevision,
+  submitControl,
+} from "@/app/(app)/projects/[id]/control/actions";
 import { ExecutionPortfolio } from "@/app/(app)/dashboard/ExecutionPortfolio";
 
 vi.mock("@/app/(app)/projects/[id]/control/control.css", () => ({}));
@@ -62,6 +65,9 @@ function table(name: string) {
     limit(n: number) {
       limit = n;
       return this;
+    },
+    async single() {
+      return { data: (await get())[0] };
     },
     async maybeSingle() {
       return { data: (await get())[0] };
@@ -148,6 +154,20 @@ it("publishes and logs through server actions, reads all six views and the portf
     })) {
       expect(await page(tab)).toContain(label);
     }
+    const visuals = await page("visuals");
+    for (const title of [
+      "Visual monitoring",
+      "Tracking Gantt",
+      "Dependency network",
+      "Delay simulator",
+      "Building elevations",
+      "Labour and equipment heatmaps",
+      "Productivity trend",
+      "Milestone countdowns",
+      "Monthly performance snapshots",
+    ])
+      expect(visuals).toContain(title);
+    expect(await publishedRevision(project, 1)).toEqual(plan);
     const html = renderToStaticMarkup(
       await ExecutionPortfolio({
         company,
@@ -156,6 +176,8 @@ it("publishes and logs through server actions, reads all six views and the portf
     );
     expect(html).toContain("/projects/" + project + "/control");
     expect(html).toContain("2026-12-14");
+    expect(html).toContain("Executive portfolio monitoring");
+    expect(html).toContain("?tab=visuals");
   } finally {
     await db.close();
   }

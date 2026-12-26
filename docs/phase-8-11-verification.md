@@ -61,19 +61,21 @@ All 51 items have an implementation. The last column distinguishes calculations,
 
 ## 11. Visual monitoring
 
+Open **Projects → a project → Visual monitoring** or **Schedule & live site → Progress**. Existing project tasks are available as a read-only preview before the first execution revision. The dashboard’s **Executive portfolio monitoring** panel opens each accessible project. The [visual calculation tests](../tests/visuals.test.ts) cover period boundaries, schedule impact, historical cutoffs, working-hour rates, countdowns and monthly totals.
+
 | # | Feature | Where and how | Check |
 |---|---|---|---|
-| 41 | ✓ Shared time selector | Hour, day, week, month, quarter and project range. Live controls stay on today. Daily and weekly reviews anchor to the selected date. | Six range tests and browser changes |
-| 42 | ✓ Interactive Gantt | Change scale, filter to the window, move a bar, select an activity or fit the programme. | Hour, day, week, drag and network in Chrome |
-| 43 | ✓ Building elevations | Progress groups locations by tower, block, floor and unit. Expand percentages for details. | Sample location in browser and rendering review |
-| 44 | ✓ Floor by trade | The matrix shows average current activity completion by floor and trade. | Civil trade and floor in Chrome |
-| 45 | ✓ Labour and equipment heatmaps | Active hours by time bucket, with idle hours separately. Worker names require labour permission. | Browser render and clipped interval calculation |
-| 46 | ✓ Delay propagation | Trace successors in the network. Amber identifies exposure and red indicates a projected late finish. | Downstream graph and browser trace |
-| 47 | ✓ Productivity trends | Progress plots reported quantity per elapsed shift hour for one activity at a time. | Browser render and rate calculation |
-| 48 | ✓ Historical forecasts | Load up to 90 previous daily forecasts reconstructed from revision and recorded progress. Published dates appear separately. | Historical replay excludes later events, browser history load |
-| 49 | ✓ Milestone countdowns | Calendar days to milestone and project target, including overdue and completed states. | Browser fixture and date logic review |
-| 50 | ✓ Monthly snapshots | The daily close at 00:01 IST captures the previous day. Monthly rows show last progress, completions and aggregate PPC. | Daily close idempotency, browser sample and production job enabled |
-| 51 | ✓ Executive portfolio | Dashboard lists visible projects, planned finish versus target, running and paused work, commitments met today and trailing seven-day PPC. | Server rendering, database aggregates and cross-company isolation |
+| 41 | ✓ Shared time selector | Hour, day, week, month, quarter and project range. Live controls stay on today. Daily and weekly reviews anchor to the selected date. | Six range tests and Chrome at desktop and 390 px |
+| 42 | ✓ Interactive Gantt | Change scale, filter to the window, move a bar, select an activity or fit the programme. | Bar selection, zoom to finish, fit, schedule editing and network in Chrome |
+| 43 | ✓ Building elevations | The elevation stacks levels and units. Expand a percentage to inspect its work on the Gantt. | Sample location in browser and rendering review |
+| 44 | ✓ Floor by trade | The matrix shows average current activity completion by floor and trade. | Trade filter and activity drill-down in Chrome |
+| 45 | ✓ Labour and equipment heatmaps | Filter by resource type. Cells show active hours by time bucket and machine idle hours. Worker names require labour permission. | Browser render and clipped interval calculation |
+| 46 | ✓ Delay propagation | Select unfinished work and add hypothetical working minutes. Compare successor finishes and the handover against the current forecast. Reset leaves the schedule untouched. | Chrome simulation, slack absorbed, successor-only delay and delayed handover |
+| 47 | ✓ Productivity trends | The Gantt and chart share an activity. Select a point to zoom. Quantities without elapsed working time are identified separately. | Browser render and rate calculation |
+| 48 | ✓ Historical forecasts | Up to 90 daily closes within the selected window load automatically. Select a date to review the historical revision and events available at that cutoff. | Historical replay excludes later events, browser history load |
+| 49 | ✓ Milestone countdowns | Filter all, in-period or overdue milestones. Countdown uses the selected cutoff and the current milestone register. | Browser fixture and date logic review |
+| 50 | ✓ Monthly snapshots | The daily close at 00:01 IST captures the previous day. Select a month to drill in. Rows show the latest close through the cutoff, completions and weighted PPC. | Daily close idempotency, browser sample and production job enabled |
+| 51 | ✓ Executive portfolio | Search and filter visible projects by risk, activity or publication. Compare target, approved schedule forecast, execution plan, work status and seven-day PPC. | Portfolio filtering in Chrome, server rendering, database aggregates and cross-company isolation |
 
 ## Operating limits and evidence
 

@@ -26,7 +26,8 @@ import { submitControl } from "./actions";
 import { Planner } from "./Planner";
 import { Live } from "./Live";
 import { Daily, Weekly, Register } from "./Planning";
-import { Visuals } from "./Visuals";
+import { projectBounds } from "@/lib/control/visuals";
+import { Monitoring } from "./Monitoring";
 import { type Core, type Input } from "./shared";
 import "./control.css";
 
@@ -84,8 +85,7 @@ export function Control({
   const span = range(
     period,
     focus,
-    Math.min(now, ...rows.map((r) => r.begin)),
-    Math.max(now, ...forecast.map((r) => r.end), ...rows.map((r) => r.end)),
+    ...projectBounds(data, rows, forecast, now),
   );
   useEffect(() => {
     const offset = initial - wall(new Date().toISOString());
@@ -184,20 +184,6 @@ export function Control({
     setFocus: focusOn,
     setPeriod,
   };
-  function jump(direction: number) {
-    if (period === "Month" || period === "Quarter") {
-      const t = new Date(span[0] * 60000);
-      t.setUTCMonth(t.getUTCMonth() + direction * (period === "Month" ? 1 : 3));
-      focusOn(stamp(t.valueOf() / 60000));
-    } else
-      focusOn(
-        stamp(
-          minute(focus) +
-            direction *
-              (period === "Week" ? 7 * DAY : period === "Hour" ? 60 : DAY),
-        ),
-      );
-  }
   return (
     <div className="rb-control">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
@@ -241,51 +227,7 @@ export function Control({
           ))}
         </nav>
       </header>
-      <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
-        <div className="flex flex-wrap gap-1">
-          {periods.map((p) => (
-            <button
-              key={p}
-              className={period === p ? "" : "minor"}
-              onClick={() => setPeriod(p)}
-            >
-              {p}
-            </button>
-          ))}
-        </div>
-        <div className="flex flex-wrap items-end gap-1">
-          <button
-            aria-label="Previous period"
-            className="minor"
-            disabled={period === "Project"}
-            onClick={() => jump(-1)}
-          >
-            ‹
-          </button>
-          <label>
-            Focus · IST
-            <input
-              type="datetime-local"
-              value={focus}
-              onChange={(e) => {
-                if (e.target.value && e.target.value.length === 16)
-                  focusOn(e.target.value);
-              }}
-            />
-          </label>
-          <button
-            aria-label="Next period"
-            className="minor"
-            disabled={period === "Project"}
-            onClick={() => jump(1)}
-          >
-            ›
-          </button>
-          <button className="minor" onClick={() => focusOn("")}>
-            Now
-          </button>
-        </div>
-      </div>
+      <TimeSelector c={core} />
       {feedback.message && (
         <div
           role="status"
@@ -335,7 +277,74 @@ export function Control({
       {current === "day" && <Daily c={core} inventory={inventory} />}
       {current === "week" && <Weekly c={core} />}
       {current === "register" && <Register c={core} />}
-      {current === "visuals" && <Visuals c={core} />}
+      {current === "visuals" && <Monitoring c={core} />}
+    </div>
+  );
+}
+
+export function TimeSelector({ c }: { c: Core }) {
+  const { period, focus, span, setPeriod, setFocus: focusOn } = c;
+  function jump(direction: number) {
+    if (period === "Month" || period === "Quarter") {
+      const t = new Date(span[0] * 60000);
+      t.setUTCMonth(t.getUTCMonth() + direction * (period === "Month" ? 1 : 3));
+      focusOn(stamp(t.valueOf() / 60000));
+    } else
+      focusOn(
+        stamp(
+          minute(focus) +
+            direction *
+              (period === "Week" ? 7 * DAY : period === "Hour" ? 60 : DAY),
+        ),
+      );
+  }
+
+  return (
+    <div className="mb-4 flex flex-wrap items-end justify-between gap-2">
+      <div className="flex flex-wrap gap-1">
+        {periods.map((p) => (
+          <button
+            key={p}
+            aria-pressed={period === p}
+            className={period === p ? "" : "minor"}
+            onClick={() => setPeriod(p)}
+          >
+            {p}
+          </button>
+        ))}
+      </div>
+      <div className="flex flex-wrap items-end gap-1">
+        <button
+          aria-label="Previous period"
+          className="minor"
+          disabled={period === "Project"}
+          onClick={() => jump(-1)}
+        >
+          ‹
+        </button>
+        <label>
+          Focus · IST
+          <input
+            type="datetime-local"
+            value={focus}
+            onChange={(e) => {
+              if (e.target.value && e.target.value.length === 16)
+                focusOn(e.target.value);
+            }}
+          />
+        </label>
+        <button
+          aria-label="Next period"
+          className="minor"
+          disabled={period === "Project"}
+          onClick={() => jump(1)}
+        >
+          ›
+        </button>
+        <button className="minor" onClick={() => focusOn("")}>
+          Now
+        </button>
+      </div>
     </div>
   );
 }

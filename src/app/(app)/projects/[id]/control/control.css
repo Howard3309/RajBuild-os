@@ -135,3 +135,98 @@
   outline: 3px solid #b77e27;
   outline-offset: 2px;
 }
+.rb-control .rb-timeline {
+  --label-width: 220px;
+}
+.rb-monitor > div[id] {
+  scroll-margin-top: 1rem;
+}
+.rb-monitor .over svg {
+  max-width: none;
+}
+.rb-monitor .heat {
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 600px) {
+  .rb-control .rb-timeline {
+    --label-width: 132px;
+  }
+  .rb-monitor section {
+    padding: 14px;
+  }
+  .rb-monitor .rb-timeline .sticky.left-0 > span {
+    font-size: 10px;
+    line-height: 1.2;
+  }
+}
+
+.rb-elevation {
+  padding: 0 6px 6px;
+  background: #ebf1f7;
+  border-radius: 8px;
+}
+.rb-elevation .rb-roof {
+  width: 48%;
+  margin: 6px auto 0;
+  height: 12px;
+  border: 3px solid #43566f;
+  border-bottom: 0;
+  border-radius: 4px 4px 0 0;
+  background: #dde6ef;
+}
+.rb-elevation .rb-floor {
+  display: flex;
+  padding: 0;
+  min-width: 100%;
+  width: max-content;
+  border-top: 4px solid #43566f;
+}
+.rb-elevation .rb-floor:last-child {
+  border-bottom: 7px solid #263951;
+}
+.rb-floor h4 {
+  display: grid;
+  place-items: center;
+  padding: 0.5rem;
+  background: #182f4b;
+  color: white;
+  font-size: 12px;
+  width: 88px;
+  text-align: center;
+}
+.rb-unit {
+  text-align: center;
+  flex: 1 0 100px;
+  width: 112px;
+  min-height: 80px;
+  border: 3px solid #b8c7d6;
+  border-width: 0 3px 0 0;
+  background: white;
+  padding: 6px;
+}
+.rb-unit b {
+  font-size: 12px;
+  color: #3b516a;
+}
+.rb-unit button {
+  width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.rb-monitor summary:has(.heat) {
+  display: block;
+  padding: 4px 0;
+}
+.rb-monitor summary .heat:after {
+  content: " +";
+  font-weight: normal;
+}
+.rb-monitor details[open] summary .heat:after {
+  content: " −";
+}
+.rb-monitor summary:hover .heat {
+  outline: 2px solid #627893;
+}
+.rb-monitor .rb-unit summary::-webkit-details-marker {
+  display: none;
+}

@@ -1,15 +1,21 @@
-import { useState } from "react";
+import { useEffect, useState, useMemo } from "react";
 import { Box, Grid, Stats, type Core } from "./shared";
 import { resourceTime, num, pp, pretty } from "@/lib/control/metrics";
 import {
   date,
   wall,
   minute,
-  DAY,
   stamp,
-  workClock,
+  DAY,
   type Row,
 } from "@/lib/control/schedule";
+import {
+  buckets,
+  countdown,
+  monthly,
+  productivity,
+} from "@/lib/control/visuals";
+import { ScheduleView } from "./ScheduleView";
 import { historyPoints } from "./actions";
 
 function heat(v: number, text: string) {
@@ -32,7 +38,13 @@ function heat(v: number, text: string) {
     </div>
   );
 }
-function Building({ c }: { c: Core }) {
+function Building({
+  c,
+  chooseJob,
+}: {
+  c: Core;
+  chooseJob: (id: string) => void;
+}) {
   const [filter, choose] = useState("");
   const jobs = c.forecast.filter((r) => !r.job.group),
     trade = (r: Row) => r.job.trade || "Other";
@@ -59,22 +71,39 @@ function Building({ c }: { c: Core }) {
       <details>
         <summary>{heat(v, pp(v, 1))}</summary>
         {rows.map((r) => (
-          <p className="sub" key={r.job.id}>
+          <button
+            className="minor my-1"
+            key={r.job.id}
+            onClick={() => chooseJob(r.job.id)}
+          >
             {r.job.title} · {Math.round(r.progress)}%
-          </p>
+          </button>
         ))}
       </details>
     );
   };
   const trades = Array.from(new Set(jobs.map(trade))).sort();
+  const shown = trades.filter((t) => !filter || filter === t);
   return (
     <Box
       title="Building elevations"
-      hint="Current activity progress, averaged per unit. Choose a percentage for the breakdown. Green marks completion."
+      hint="Average completion at the selected cutoff. Expand a unit or trade and choose an activity to inspect it on the Gantt."
     >
+      <div className="mb-4 flex flex-wrap items-center gap-2 text-xs">
+        {[0, 0.25, 0.5, 0.75, 1].map((v, i) => (
+          <span key={i}>
+            {heat(v, ["0%", "1–49%", "50–74%", "75–99%", "100%"][i])}
+          </span>
+        ))}
+        <span>— No assigned work</span>
+      </div>
       <label>
         Trade
-        <select value={filter} onChange={(e) => choose(e.target.value)}>
+        <select
+          aria-label="Trade"
+          value={filter}
+          onChange={(e) => choose(e.target.value)}
+        >
           <option value="">All trades</option>
           {trades.map((t) => (
             <option key={t}>{t}</option>
@@ -92,34 +121,43 @@ function Building({ c }: { c: Core }) {
         const levels = Array.from(floors).sort(([a], [b]) =>
           b.localeCompare(a, "en", { numeric: true }),
         );
-        const cols = Array.from(
-          new Set(
-            levels.flatMap(([, ls]) => ls.map((l) => l.unit_name || "Floor")),
-          ),
-        ).sort();
         return (
-          <div className="my-4" key={name}>
-            <h3 className="mb-2 font-bold">{name}</h3>
-            <Grid
-              headers={["Floor", ...cols]}
-              rows={levels.map(([floor, units]) => [
-                floor,
-                ...cols.map((u) =>
-                  cell(
-                    units
-                      .filter((l) => (l.unit_name || "Floor") === u)
-                      .flatMap((l) => byPlace.get(l.id) ?? [])
-                      .filter((r) => !filter || trade(r) === filter),
-                  ),
-                ),
-              ])}
-            />
+          <div className="my-5" key={name}>
+            <h3 className="mb-3 font-bold">{name}</h3>
+            <div className="rb-elevation over">
+              <div className="rb-roof" aria-hidden="true" />
+              {levels.map(([floor, units]) => (
+                <section
+                  aria-label={name + " " + (floor || "Shared")}
+                  className="rb-floor"
+                  key={floor}
+                >
+                  <h4>{floor || "Shared"}</h4>
+                  {[...units]
+                    .sort((x, y) =>
+                      x.unit_name.localeCompare(y.unit_name, "en", {
+                        numeric: true,
+                      }),
+                    )
+                    .map((l) => (
+                      <div key={l.id} className="rb-unit">
+                        <b>{l.unit_name || "Common area"}</b>
+                        {cell(
+                          (byPlace.get(l.id) ?? []).filter(
+                            (r) => !filter || trade(r) === filter,
+                          ),
+                        )}
+                      </div>
+                    ))}
+                </section>
+              ))}
+            </div>
             <h4 className="my-3 font-semibold">Floor by trade</h4>
             <Grid
-              headers={["Floor", ...trades]}
+              headers={["Floor", ...shown]}
               rows={levels.map(([floor, units]) => [
-                floor,
-                ...trades.map((t) =>
+                floor || "Shared",
+                ...shown.map((t) =>
                   cell(
                     units
                       .flatMap((l) => byPlace.get(l.id) ?? [])
@@ -134,58 +172,126 @@ function Building({ c }: { c: Core }) {
     </Box>
   );
 }
-
-type Point = { label: string; value: number };
+type Point = { label: string; value: number; at?: number };
 function Trend({
   points,
   label,
   format = String,
+  goal,
+  select,
 }: {
   points: Point[];
   label: string;
   format?: (n: number) => string;
+  goal?: number;
+  select?: (at: number) => void;
 }) {
+  const [hover, highlight] = useState<number | null>(null);
   if (!points.length)
     return <p className="sub">No observations in this period.</p>;
-  const lo = Math.min(...points.map((p) => p.value)),
-    hi = Math.max(...points.map((p) => p.value));
-  const coords = points.map((p, i) => [
-    points.length === 1 ? 300 : 12 + (576 * i) / (points.length - 1),
-    hi === lo ? 65 : 111 - ((p.value - lo) * 94) / (hi - lo),
-  ]);
+  const vals = points.map((p) => p.value);
+  if (goal !== undefined) vals.push(goal);
+  const lo = Math.min(...vals),
+    hi = Math.max(...vals);
+  const time = (i: number) => points[i].at ?? i;
+  const first = time(0),
+    last = time(points.length - 1);
+  const active = hover !== null && points[hover] ? hover : points.length - 1;
+  const x = (i: number) =>
+    last === first ? 300 : 12 + (576 * (time(i) - first)) / (last - first);
+  const y = (v: number) => (hi === lo ? 64 : 110 - (94 * (v - lo)) / (hi - lo));
+  const current = points[active];
+  const line = points.map((p, i) => x(i) + "," + y(p.value)).join(" ");
   return (
     <>
-      <div className="sub flex justify-between">
-        <span>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+        <span className="font-semibold">
           {label} · {format(lo)} to {format(hi)}
         </span>
-        <b>Latest {format(points.at(-1)!.value)}</b>
+        <span className="rounded-md bg-teal-50 px-3 py-1 font-semibold text-teal-900">
+          {current.label} · {format(current.value)}
+        </span>
       </div>
       <svg
-        className="w-full"
+        className="my-2 max-h-56 w-full"
         viewBox="0 0 600 128"
+        role="group"
         aria-label={label}
-        role="img"
+        onMouseLeave={() => highlight(null)}
       >
-        {[17, 64, 111].map((y) => (
-          <line key={y} x1={12} y1={y} x2={588} y2={y} stroke="#d5e0e8" />
+        {[16, 63, 110].map((v) => (
+          <line key={v} x1={12} x2={588} y1={v} y2={v} stroke="#d6e1eb" />
         ))}
-        <polyline
-          points={coords.map((p) => p.join(",")).join(" ")}
-          fill="none"
-          stroke="#126b71"
-          strokeWidth={3}
+        {goal !== undefined && (
+          <line
+            x1={12}
+            x2={588}
+            y1={y(goal)}
+            y2={y(goal)}
+            stroke="#a4591e"
+            strokeWidth={2}
+            strokeDasharray="6 4"
+          />
+        )}
+        <polygon
+          points={x(0) + ",118 " + line + " " + x(points.length - 1) + ",118"}
+          fill="#0f766e"
+          opacity=".07"
         />
-        {coords.map(([x, y], i) => (
-          <circle key={i} cx={x} cy={y} r={4} fill="#18395e">
-            <title>
-              {points[i].label} · {format(points[i].value)}
-            </title>
-          </circle>
+        <polyline
+          points={line}
+          fill="none"
+          stroke="#0e756e"
+          strokeWidth="2.5"
+        />
+        <line
+          x1={x(active)}
+          x2={x(active)}
+          y1="6"
+          y2="118"
+          stroke="#426a83"
+          strokeDasharray="3 3"
+        />
+        {points.map((p, i) => (
+          <g
+            key={i}
+            onMouseEnter={() => highlight(i)}
+            onFocus={() => highlight(i)}
+            tabIndex={0}
+            role={select ? "button" : "img"}
+            aria-label={p.label + " · " + format(p.value)}
+            onClick={() => {
+              highlight(i);
+              if (p.at !== undefined) select?.(p.at);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && p.at !== undefined) select?.(p.at);
+            }}
+          >
+            <circle
+              cx={x(i)}
+              cy={y(p.value)}
+              r={i === active ? 5 : 3}
+              fill={i === active ? "#112e52" : "#0e756e"}
+              stroke="white"
+            />
+            <circle
+              cx={x(i)}
+              cy={y(p.value)}
+              r={10}
+              fill="transparent"
+              className={select ? "cursor-pointer" : ""}
+            >
+              <title>{p.label + " · " + format(p.value)}</title>
+            </circle>
+          </g>
         ))}
       </svg>
-      <div className="sub flex justify-between">
+      <div className="sub flex flex-wrap justify-between gap-2">
         <span>{points[0].label}</span>
+        {goal !== undefined && (
+          <span className="text-amber-800">┄ Target {format(goal)}</span>
+        )}
         <span>{points.at(-1)!.label}</span>
       </div>
       <details>
@@ -199,81 +305,222 @@ function Trend({
   );
 }
 
-export function Visuals({ c }: { c: Core }) {
+function ResourceGrid({ c }: { c: Core }) {
+  const [filter, set] = useState("All");
+  const {
+    data,
+    now,
+    period,
+    span: [a, b],
+  } = c;
+  const slots = buckets(c.span, period);
+  const logs = useMemo(() => {
+    const map = new Map<string, Core["data"]["events"]>();
+    for (const e of data.events)
+      if (e.resource) {
+        const list = map.get(e.resource) ?? [];
+        list.push(e);
+        map.set(e.resource, list);
+      }
+    return map;
+  }, [data.events]);
+  return (
+    <Box
+      title="Labour and equipment heatmaps"
+      hint="Each cell shows active hours. Colour indicates the fraction of elapsed time active. Amber idle labels show machine downtime."
+    >
+      <div className="mb-3 flex flex-wrap gap-1">
+        {["All", "Labour", "Equipment"]
+          .filter((v) => data.hr || v !== "Labour")
+          .map((label) => (
+            <button
+              key={label}
+              className={label === filter ? "" : "minor"}
+              aria-pressed={label === filter}
+              onClick={() => set(label)}
+            >
+              {label}
+            </button>
+          ))}
+      </div>
+      <Grid
+        headers={[
+          "Resource",
+          "Active h",
+          "Idle h",
+          ...slots.map((s) => s.label),
+        ]}
+        rows={data.resources
+          .filter(
+            (r) =>
+              (r.type !== "worker" || data.hr) &&
+              (filter === "All" ||
+                r.type === (filter === "Labour" ? "worker" : "equipment")),
+          )
+          .map((r) => {
+            const entries = logs.get(r.id) ?? [],
+              t = resourceTime(entries, r.id, a, b, now);
+            return [
+              <span key="name">
+                <b>{r.name}</b>
+                <br />
+                {r.code} · {r.type}
+              </span>,
+              num(t.active / 60),
+              r.type === "worker" ? "—" : num(t.idle / 60),
+              ...slots.map((s) => {
+                if (s.start >= now) return "—";
+                const q = resourceTime(entries, r.id, s.start, s.end, now);
+                return (
+                  <div key={s.start}>
+                    {heat(
+                      q.active / (Math.min(now, s.end) - s.start),
+                      num(q.active / 60) + "h",
+                    )}
+                    {q.idle > 0 && (
+                      <p className="text-xs font-semibold text-amber-800">
+                        {num(q.idle / 60)}h idle
+                      </p>
+                    )}
+                  </div>
+                );
+              }),
+            ];
+          })}
+        empty="No visible resources for this selection."
+      />
+      {!data.hr && (
+        <p className="sub">
+          Labour visibility requires labour management access.
+        </p>
+      )}
+    </Box>
+  );
+}
+
+type Forecast = { day: string; finish: string };
+function History({ c, observations }: { c: Core; observations?: Forecast[] }) {
   const {
     data,
     span: [a, b],
     now,
   } = c;
-  const [selected, pick] = useState("");
-  const [past, setPast] = useState<{ day: string; finish: string }[]>([]),
-    [status, setStatus] = useState("");
-  const activities = c.rows.filter((r) => !r.job.group),
-    job =
-      activities.find((r) => r.job.id === selected)?.job ?? activities[0]?.job;
-  const step =
-    c.period === "Hour"
-      ? 10
-      : c.period === "Day"
-        ? 60
-        : Math.max(1, Math.ceil((b - a) / (31 * DAY))) * DAY;
-  const slots = Array.from({ length: Math.ceil((b - a) / step) }, (_, i) => {
-    const start = a + step * i,
-      end = Math.min(b, start + step);
-    return {
-      start,
-      end,
-      label:
-        step < DAY
-          ? stamp(start).slice(11)
-          : date(start).slice(5) +
-            (step > DAY ? " to " + date(end - 1).slice(5) : ""),
-    };
-  });
-  const outputs = data.events.filter(
-    (e) => e.kind === "output" && e.activity === job?.id,
-  );
-  const clock = workClock(data.plan);
-  const productivity = job
-    ? slots.flatMap(({ start, end, label }) => {
-        const minutes = clock.between(job, start, Math.min(end, now));
-        if (!minutes) return [];
-        const value = num(
-          (outputs.reduce(
-            (n, e) =>
-              n +
-              (wall(e.recorded_at) >= start && wall(e.recorded_at) < end
-                ? Number(e.qty)
-                : 0),
-            0,
-          ) *
-            60) /
-            minutes,
-        );
-        return [{ label, value }];
+  const start = date(a),
+    end = date(b - DAY);
+  const latest = data.history.at(-1)?.day;
+  const available = data.history.some((s) => s.day >= start && s.day <= end);
+  const [load, retry] = useState(0);
+  const key = [data.id, start, end, latest, load].join("/");
+  const [archive, set] = useState<{ key: string; points?: Forecast[] }>();
+  useEffect(() => {
+    if (observations || !available) return;
+    let cancelled = false;
+    historyPoints(data.id, start, end)
+      .then((points) => {
+        if (!cancelled) set({ key, points });
       })
-    : [];
-  const outlook = c.forecast.filter((r) => !r.job.group);
-  const finish = outlook.length ? Math.max(...outlook.map((t) => t.end)) : null;
-  const months = new Map<
-    string,
-    {
-      last: (typeof data.history)[number];
-      count: number;
-      frozen: number;
-      delivered: number;
-    }
-  >();
-  for (const s of data.history) {
-    const m = s.day.slice(0, 7),
-      prev = months.get(m);
-    months.set(m, {
-      last: s,
-      count: (prev?.count ?? 0) + 1,
-      frozen: (prev?.frozen ?? 0) + s.frozen,
-      delivered: (prev?.delivered ?? 0) + s.delivered,
+      .catch(() => {
+        if (!cancelled) set({ key });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [key, data.id, start, end, observations, available]);
+  const saved =
+    observations?.filter((p) => p.day >= start && p.day <= end) ??
+    (archive?.key === key ? archive.points : undefined);
+  const points = (available ? (saved ?? []) : []).map((p) => ({
+    label: p.day,
+    value: minute(p.finish),
+    at: minute(p.day),
+  }));
+  const finishes = c.forecast.filter((r) => !r.job.group).map((r) => r.end);
+  if (finishes.length && now >= a && now < b)
+    points.push({
+      label: "Today",
+      value: minute(date(Math.max(...finishes))),
+      at: now,
     });
-  }
+  const target = data.target ? minute(data.target) : undefined;
+  const drill = (at: number) => {
+    c.setFocus(stamp(at));
+    c.setPeriod("Day");
+  };
+  return (
+    <Box
+      title="Forecast history"
+      hint="The most recent 90 daily closes in this window use their own saved schedule and quantities. Select a point to review that day."
+    >
+      {available && !saved && (
+        <p role="status">
+          {archive?.key === key ? (
+            <button className="minor" onClick={() => retry((v) => v + 1)}>
+              Retry forecast history
+            </button>
+          ) : (
+            "Loading daily forecasts…"
+          )}
+        </p>
+      )}
+      {saved && <p className="sub">{saved.length} closed days loaded</p>}
+      <Trend
+        label="Projected finish"
+        points={points}
+        goal={target}
+        format={date}
+        select={drill}
+      />
+      <h3 className="my-3 font-semibold">Published finish dates</h3>
+      <Trend
+        label="Plan"
+        format={date}
+        goal={target}
+        points={data.versions
+          .filter((v) => wall(v.published_at) >= a && wall(v.published_at) < b)
+          .map((v) => ({
+            at: wall(v.published_at),
+            label: "R" + v.revision + " · " + date(wall(v.published_at)),
+            value: minute(date(minute(v.planned_finish))),
+          }))}
+      />
+    </Box>
+  );
+}
+
+export function Visuals({
+  c,
+  observations,
+}: {
+  c: Core;
+  observations?: Forecast[];
+}) {
+  const {
+    data,
+    span: [a, b],
+    now,
+  } = c;
+  const activities = c.rows.filter((r) => !r.job.group);
+  const live = c.forecast.filter((r) => !r.job.group);
+  const [selected, choose] = useState("");
+  const lastOutput = data.events.findLast(
+    (e) =>
+      e.kind === "output" && e.activity && !c.runs.get(e.activity)?.finished,
+  );
+  const row =
+    activities.find((r) => r.job.id === selected) ??
+    activities.find((r) => r.job.id === lastOutput?.activity) ??
+    activities.find((r) =>
+      ["start", "resume", "pause"].includes(c.runs.get(r.job.id)?.state ?? ""),
+    ) ??
+    activities.find((r) => !c.runs.get(r.job.id)?.finished) ??
+    activities[0];
+  const job = row?.job;
+  const slot = buckets(c.span, c.period);
+  const trend = job ? productivity(data.plan, job, data.events, slot, now) : [];
+  const finish = live.length ? Math.max(...live.map((r) => r.end)) : null;
+  const months = monthly(data.history, c.span);
+  const late = live.filter((r, i) => r.end > activities[i].end);
+  const [scope, selectScope] = useState("All");
   const milestones = [
     ...data.milestones,
     ...(data.target
@@ -286,165 +533,201 @@ export function Visuals({ c }: { c: Core }) {
           },
         ]
       : []),
-  ].sort((x, y) => (x.due_date ?? "").localeCompare(y.due_date ?? ""));
-  const countdown = (due: string) => {
-    const n = (minute(due) - minute(c.today)) / DAY;
-    return n === 0 ? "Today" : n < 0 ? -n + "d overdue" : n + "d left";
+  ].sort((x, y) => (x.due_date ?? "9999").localeCompare(y.due_date ?? "9999"));
+  const asOf = now >= b ? date(b - 1) : c.today;
+  const atRisk = milestones.filter(
+    (m) => m.status !== "completed" && m.due_date && m.due_date < asOf,
+  );
+  const visibleMilestones = milestones.filter(
+    (m) =>
+      scope === "All" ||
+      (scope === "Overdue"
+        ? atRisk.includes(m)
+        : m.due_date && m.due_date >= date(a) && m.due_date <= date(b - 1)),
+  );
+  const inspect = (id: string) => {
+    choose(id);
+    document.getElementById("tracking")?.scrollIntoView({ block: "start" });
   };
-  const history = past
-    .filter((p) => minute(p.day) >= a && minute(p.day) < b)
-    .map((p) => ({ label: p.day, value: minute(p.finish) }));
-  if (finish && now >= a && now < b)
-    history.push({ label: "Today", value: minute(date(finish)) });
   return (
-    <>
+    <div className="rb-monitor">
+      <div className="mb-4 rounded-xl bg-navy-900 p-4 text-white">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-lg font-bold">Visual monitoring</h2>
+          <span className="text-sm text-navy-300">
+            {pretty(a)} – {pretty(b - 1)} IST
+          </span>
+        </div>
+        <nav aria-label="Visual reports" className="mt-3 flex flex-wrap gap-2">
+          {Object.entries({
+            tracking: "Gantt & delays",
+            building: "Building",
+            resources: "Resources",
+            production: "Productivity",
+            history: "Forecasts",
+            milestones: "Milestones",
+            snapshots: "Monthly",
+          }).map(([id, label]) => (
+            <a
+              key={id}
+              href={"#" + id}
+              className="rounded-md bg-white/10 px-3 py-2 font-semibold hover:bg-white/20"
+            >
+              {label}
+            </a>
+          ))}
+        </nav>
+      </div>
       <Stats
         items={{
-          "Current forecast": finish ? pretty(finish) : "—",
-          Target: data.target ?? "—",
-          "Activity completions":
-            outlook.filter((r) => r.progress >= 100).length +
-            " / " +
-            outlook.length,
-          "Current warnings": outlook.filter((r) => r.issues.length).length,
+          "Handover forecast": finish ? pretty(finish) : "—",
+          "Completed activities":
+            live.filter((r) => r.progress >= 100).length + " / " + live.length,
+          "Late finishes": (
+            <span className={late.length ? "text-crit" : ""}>
+              {late.length}
+            </span>
+          ),
+          "Overdue milestones": atRisk.length,
         }}
       />
-      <Box title="Milestone countdowns" hint="Calendar days from today">
-        <Grid
-          headers={["Milestone", "Due", "Status", "Countdown"]}
-          rows={milestones.map((m) => [
-            m.name,
-            m.due_date,
-            m.status,
-            m.status === "completed"
-              ? "Done"
-              : m.due_date
-                ? countdown(m.due_date)
-                : "—",
-          ])}
-        />
-      </Box>
-      <Building c={c} />
-      <Box
-        title="Labour and equipment heatmaps"
-        hint={
-          "Recorded active hours from " +
-          pretty(a) +
-          " to " +
-          pretty(b) +
-          ". Colour shows active share of elapsed time in each column. Equipment idle hours appear separately."
-        }
-      >
-        <Grid
-          headers={[
-            "Resource",
-            "Active h",
-            "Idle h",
-            ...slots.map((s) => s.label),
-          ]}
-          rows={data.resources.map((r) => {
-            const logs = data.events.filter((e) => e.resource === r.id),
-              t = resourceTime(logs, r.id, a, b, now);
-            return [
-              r.name + " · " + r.code + " · " + r.type,
-              num(t.active / 60),
-              r.type === "worker" ? "—" : num(t.idle / 60),
-              ...slots.map((s) => {
-                if (s.start >= now) return "—";
-                const q = resourceTime(logs, r.id, s.start, s.end, now);
-                return heat(
-                  q.active / (Math.min(now, s.end) - s.start),
-                  num(q.active / 60) + "h",
-                );
-              }),
-            ];
-          })}
-          empty="Add resources in Site execution or Labour."
-        />
-        {!data.hr && (
-          <p className="sub">
-            Labour visibility requires labour management access.
-          </p>
-        )}
-      </Box>
-      <Box
-        title="Productivity trend"
-        hint="Output per elapsed shift hour in the selected period, including zero-output working intervals."
-      >
-        <label className="mb-3">
-          Activity
-          <select value={job?.id ?? ""} onChange={(e) => pick(e.target.value)}>
-            {activities.map((r) => (
-              <option key={r.job.id} value={r.job.id}>
-                {r.job.title}
-              </option>
-            ))}
-          </select>
-        </label>
-        <Trend points={productivity} label={(job?.unit ?? "Units") + " / h"} />
-      </Box>
-      <Box
-        title="Forecast history"
-        hint="Load up to 90 closed days reconstructed from saved revisions, recorded quantities and daily progress. The live estimate appears when today is selected."
-      >
-        <button
-          className="minor my-3"
-          disabled={status === "Loading…"}
-          onClick={async () => {
-            setStatus("Loading…");
-            try {
-              const pts = await historyPoints(data.id);
-              setPast(pts);
-              setStatus(pts.length + " closed days loaded");
-            } catch {
-              setStatus("Unable to load history. Retry.");
-            }
-          }}
+      <div id="tracking">
+        <ScheduleView c={c} selected={job?.id ?? ""} choose={choose} />
+      </div>
+      <div id="building">
+        <Building c={c} chooseJob={inspect} />
+      </div>
+      <div id="resources">
+        <ResourceGrid c={c} />
+      </div>
+      <div id="production">
+        <Box
+          title="Productivity trend"
+          hint="Reported quantity per working hour between activity start and finish. Includes zero-output intervals. Select a point for a closer view."
         >
-          Load daily forecasts
-        </button>{" "}
-        {status}
-        <Trend label="Projected finish" points={history} format={date} />
-        <h3 className="my-3 font-semibold">Published finish dates</h3>
-        <Trend
-          label="Plan"
-          format={date}
-          points={data.versions
-            .filter(
-              (v) => wall(v.published_at) >= a && wall(v.published_at) < b,
-            )
-            .map((v) => ({
-              label: "R" + v.revision + " · " + date(wall(v.published_at)),
-              value: minute(v.planned_finish),
-            }))}
-        />
-      </Box>
-      <Box
-        title="Monthly performance snapshots"
-        hint="Each month uses the latest recorded day for progress and completion counts. PPC covers all frozen commitments in the recorded days."
-      >
-        <Grid
-          headers={[
-            "Month",
-            "Days",
-            "Through",
-            "Approved progress",
-            "Live completions",
-            "PPC",
-            "Revision",
-          ]}
-          rows={Array.from(months, ([m, s]) => [
-            m,
-            s.count,
-            s.last.day,
-            s.last.progress + "%",
-            s.last.completed + " / " + s.last.total,
-            pp(s.delivered, s.frozen),
-            s.last.revision,
-          ]).reverse()}
-          empty="Snapshots begin after the first published day closes."
-        />
-      </Box>
-    </>
+          <label className="mb-3">
+            Activity
+            <select
+              value={job?.id ?? ""}
+              onChange={(e) => choose(e.target.value)}
+            >
+              {activities.map((r) => (
+                <option key={r.job.id} value={r.job.id}>
+                  {r.job.title}
+                </option>
+              ))}
+            </select>
+          </label>
+          <Trend
+            label={(job?.unit ?? "Units") + " / h"}
+            points={trend.flatMap((p) =>
+              p.value === null
+                ? []
+                : [{ label: p.label, value: p.value, at: p.at }],
+            )}
+            select={(at) => {
+              c.setFocus(stamp(at));
+              c.setPeriod(
+                c.period === "Hour" || c.period === "Day" ? "Hour" : "Day",
+              );
+            }}
+          />
+          {trend.some((t) => t.value === null) && (
+            <p className="note">
+              {num(
+                trend
+                  .filter((t) => t.value === null)
+                  .reduce((n, t) => n + t.qty, 0),
+              )}{" "}
+              {job?.unit} reported in intervals without elapsed working time.
+              Rate unavailable for those intervals.
+            </p>
+          )}
+        </Box>
+      </div>
+      <div id="history">
+        <History c={c} observations={observations} />
+      </div>
+      <div id="milestones">
+        <Box
+          title="Milestone countdowns"
+          hint={
+            "Calendar days from " +
+            asOf +
+            " using currently recorded milestone status."
+          }
+        >
+          <div className="mb-3 flex flex-wrap gap-1">
+            {["All", "In period", "Overdue"].map((v) => (
+              <button
+                key={v}
+                className={scope === v ? "" : "minor"}
+                onClick={() => selectScope(v)}
+              >
+                {v}
+              </button>
+            ))}
+          </div>
+          <Grid
+            headers={["Milestone", "Due", "Status", "Countdown"]}
+            rows={visibleMilestones.map((m) => [
+              m.name,
+              m.due_date ?? "—",
+              m.status,
+              <b
+                key="days"
+                className={atRisk.includes(m) ? "text-crit" : "text-ok"}
+              >
+                {m.status === "completed"
+                  ? "Done"
+                  : m.due_date
+                    ? countdown(m.due_date, asOf)
+                    : "—"}
+              </b>,
+            ])}
+            empty="No milestones in this selection."
+          />
+        </Box>
+      </div>
+      <div id="snapshots">
+        <Box
+          title="Monthly performance snapshots"
+          hint="Months in view through the selected cutoff. Progress and completions use each month’s latest available close. PPC uses all frozen commitments for that month."
+        >
+          <Grid
+            headers={[
+              "Month",
+              "Days",
+              "Through",
+              "Approved progress",
+              "Live completions",
+              "Met / frozen",
+              "PPC",
+              "Revision",
+            ]}
+            rows={months.map((s) => [
+              <button
+                key="month"
+                className="minor"
+                onClick={() => {
+                  c.setPeriod("Month");
+                  c.setFocus(s.month + "-01T00:00");
+                }}
+              >
+                {s.month}
+              </button>,
+              s.count,
+              s.last.day,
+              heat(s.last.progress / 100, s.last.progress + "%"),
+              s.last.completed + " / " + s.last.total,
+              s.delivered + " / " + s.frozen,
+              s.ppc,
+              s.last.revision,
+            ])}
+            empty="No saved closes for this month. Choose Project to see earlier snapshots."
+          />
+        </Box>
+      </div>
+    </div>
   );
 }

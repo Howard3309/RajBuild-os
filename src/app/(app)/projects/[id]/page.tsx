@@ -103,6 +103,7 @@ export default async function ProjectDetailPage({ params }: { params: Promise<{ 
     <>
       <PageHeader title={project.name} action={s.mode==="live"?<Link className="rounded-md bg-navy-900 px-4 py-2 text-sm font-semibold text-white" href={`/projects/${id}/site`}>Site execution & resources →</Link>:undefined} subtitle={`${project.code} · ${project.location ?? "Location not set"}`} />
       {s.mode === "live" && <Link href={`/projects/${id}/control`} className="mb-5 mr-3 inline-block rounded-md bg-navy-900 px-4 py-2 text-sm font-semibold text-white">Schedule & live site →</Link>}
+      {s.mode === "live" && <Link href={`/projects/${id}/control?tab=visuals`} className="mb-5 mr-3 inline-block rounded-md bg-emerald-800 px-4 py-2 text-sm font-semibold text-white">Visual monitoring →</Link>}
       {s.mode === "live" && <Link href={`/projects/${id}/forecast`} className="mb-5 inline-block rounded-md border border-navy-300 bg-white px-4 py-2 text-sm font-semibold text-navy-700 hover:underline">Forecast & alerts →</Link>}
       {s.mode === "demo" && <DemoNotice>This sample project is for design review. Editing and assignment actions are read-only in demo mode.</DemoNotice>}
       <div className="grid gap-6 lg:grid-cols-3">

@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useState, useRef, useEffect } from "react";
 import {
   range,
   stamp,
@@ -22,19 +22,21 @@ export function Gantt({
   editable: boolean;
   selected: string;
   onClick: (j: Job) => void;
-  move: (j: Job, s: string) => void;
+  move?: (j: Job, s: string) => void;
 }) {
   const [drag, pick] = useState<{
     id: string;
     from: number;
     delta: number;
   } | null>(null);
-  const [start, end] = range(
-    c.period,
-    c.focus,
-    Math.min(...rows.map((r) => r.begin)),
-    Math.max(...rows.map((r) => r.end), ...c.forecast.map((r) => r.end)),
-  );
+  const [start, end] = move
+    ? range(
+        c.period,
+        c.focus,
+        Math.min(...rows.map((r) => r.begin)),
+        Math.max(...rows.map((r) => r.end), ...c.forecast.map((r) => r.end)),
+      )
+    : c.span;
   const ticks = {
     Hour: 12,
     Day: 24,
@@ -43,12 +45,40 @@ export function Gantt({
     Quarter: 12,
     Project: 10,
   }[c.period];
-  const width = ticks * (c.period === "Day" ? 54 : 108);
+  const width =
+    ticks * (c.period === "Day" ? 54 : c.period === "Week" ? 137 : 108);
   const x = (t: number) =>
     Math.max(0, Math.min(width, ((t - start) / (end - start)) * width));
   const projections = new Map(c.forecast.map((r) => [r.job.id, r]));
   const [only, filter] = useState(false);
-  const shown = rows.filter((t) => !only || (t.end > start && t.begin < end));
+  const shown = rows.filter(
+    (t) =>
+      !only ||
+      (t.end > start && t.begin < end) ||
+      ((projections.get(t.job.id)?.begin ?? Infinity) < end &&
+        (projections.get(t.job.id)?.end ?? -Infinity) > start),
+  );
+  const viewport = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (move || !selected || !viewport.current) return;
+    const root = viewport.current;
+    const chosen = root.querySelector<HTMLElement>("[data-inspecting]");
+    if (!chosen) return;
+    const area = root.getBoundingClientRect();
+    const item = chosen.getBoundingClientRect();
+    if (item.bottom > area.bottom || item.top < area.top + 42)
+      root.scrollTop += item.top - area.top - 92;
+    const bar = chosen.querySelector(
+      "button.bar,button[aria-label^='Inspect forecast']",
+    );
+    if (bar) {
+      const rect = bar.getBoundingClientRect();
+      const fixed =
+        chosen.firstElementChild?.getBoundingClientRect().width ?? 0;
+      if (rect.left < area.left + fixed || rect.left > area.right - 30)
+        root.scrollLeft += rect.left - area.left - fixed - 20;
+    }
+  }, [move, selected, start, end, only]);
   const affected = downstream(rows, selected);
   const toTime = (dx: number) => Math.round((dx * (end - start)) / width);
   return (
@@ -76,10 +106,13 @@ export function Gantt({
           IST
         </div>
       )}
-      <div className="over rounded-lg border border-line">
-        <div style={{ width: width + 220 }}>
+      <div
+        ref={viewport}
+        className="over rb-timeline rounded-lg border border-line"
+      >
+        <div style={{ width: "calc(" + width + "px + var(--label-width))" }}>
           <div className="sticky top-0 z-20 flex h-10 bg-surface text-xs font-semibold">
-            <div className="sticky left-0 z-10 w-[220px] shrink-0 border-r border-line bg-surface p-3">
+            <div className="sticky left-0 z-10 w-[var(--label-width)] shrink-0 border-r border-line bg-surface p-3">
               Work breakdown
             </div>
             {Array.from({ length: ticks }, (_, i) => {
@@ -104,11 +137,12 @@ export function Gantt({
             return (
               <div
                 key={r.job.id}
+                data-inspecting={r.job.id === selected || undefined}
                 className="flex h-[64px] border-t border-line"
               >
                 <div
                   className={
-                    "sticky left-0 z-10 w-[220px] border-r border-line pr-2 pt-2 " +
+                    "sticky left-0 z-10 w-[var(--label-width)] border-r border-line pr-2 pt-2 " +
                     (r.job.id === selected
                       ? "bg-warn-bg"
                       : affected.has(r.job.id)
@@ -125,7 +159,7 @@ export function Gantt({
                   >
                     {title}
                   </button>
-                  <span className="text-[11px] text-ink-soft">
+                  <span className="block text-[11px] text-ink-soft">
                     {pretty(r.begin).slice(5)} → {pretty(r.end).slice(5)}
                   </span>
                 </div>
@@ -149,10 +183,12 @@ export function Gantt({
                       style={{ left: x(c.now) }}
                     />
                   )}
-                  {r.end >= start && r.begin < end && (
+                  {r.end > start && r.begin < end && (
                     <button
                       type="button"
-                      aria-label={"Move " + r.job.title}
+                      aria-label={
+                        (editable ? "Move " : "Inspect ") + r.job.title
+                      }
                       title={
                         title + " · " + pretty(r.begin) + " → " + pretty(r.end)
                       }
@@ -183,7 +219,7 @@ export function Gantt({
                           const dx = e.clientX - drag.from;
                           pick(null);
                           if (Math.abs(dx) >= 2)
-                            move(r.job, stamp(r.begin + toTime(dx)));
+                            move?.(r.job, stamp(r.begin + toTime(dx)));
                           else onClick(r.job);
                         } else onClick(r.job);
                       }}
@@ -192,8 +228,11 @@ export function Gantt({
                       }}
                     />
                   )}
-                  {live && live.end >= start && live.begin < end && (
-                    <div
+                  {live && live.end > start && live.begin < end && (
+                    <button
+                      type="button"
+                      aria-label={"Inspect forecast " + r.job.title}
+                      onClick={() => onClick(r.job)}
                       title={
                         "Forecast " +
                         pretty(live.end) +
@@ -203,6 +242,8 @@ export function Gantt({
                       }
                       className="absolute top-9 h-3 min-w-1 rounded-sm"
                       style={{
+                        padding: 0,
+                        minHeight: "12px",
                         left: x(live.begin),
                         width: x(live.end) - x(live.begin),
                         background: live.end > r.end ? "#c64b32" : "#238066",
@@ -223,11 +264,13 @@ export function Network({
   forecast,
   selected,
   choose,
+  scenario = false,
 }: {
   rows: Row[];
   forecast: Row[];
   selected: string;
   choose: (id: string) => void;
+  scenario?: boolean;
 }) {
   const marker = useId().replace(/:/g, "");
   const leaves = rows.filter((r) => !r.job.group);
@@ -259,7 +302,11 @@ export function Network({
   return (
     <Box
       title="Dependency network & delay propagation"
-      hint="Select a node to trace successors. Amber shows exposure. Red means the live forecast finishes later than planned."
+      hint={
+        scenario
+          ? "Simulated impact versus the current forecast. Red marks a later finish caused by the extra work. Amber marks successors with no additional delay."
+          : "Select a node to trace successors. Amber shows exposure. Red means the live forecast finishes later than planned."
+      }
     >
       <p className="mb-3 text-sm">
         <strong>{active.job.title}</strong> · {affected.size - 1} downstream ·{" "}
@@ -268,11 +315,12 @@ export function Network({
             (r) => affected.has(r.job.id) && (late.get(r.job.id) ?? 0) > r.end,
           ).length
         }{" "}
-        late including selected activity
+        {scenario ? "shifted in simulation" : "late"} including selected
+        activity
       </p>
       <div className="over rounded-lg bg-surface">
         <svg
-          role="img"
+          role="group"
           aria-label="Activity dependency graph"
           width={Math.max(...cols.keys()) + 212}
           height={Math.max(...cols.values()) + 12}
@@ -316,9 +364,7 @@ export function Network({
                   <text x={b.x - 23} y={b.y + 32} fontSize="10">
                     {l.type}
                   </text>
-                  <title>
-                    {l.type} · {l.lag} min
-                  </title>
+                  <title>{l.type + " · " + l.lag + " min"}</title>
                 </g>
               );
             }),

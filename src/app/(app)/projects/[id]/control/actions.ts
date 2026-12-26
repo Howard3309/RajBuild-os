@@ -100,7 +100,30 @@ export async function submitControl(
   revalidatePath("/dashboard");
   return "";
 }
-export async function historyPoints(id: string) {
+export async function publishedRevision(id: string, revision: number) {
+  const s = await requireSession();
+  if (
+    s.mode !== "live" ||
+    !uuid.safeParse(id).success ||
+    !Number.isSafeInteger(revision) ||
+    !can(s.grants, "projects.view", id)
+  )
+    throw Error("Access denied");
+  const db = await createSupabaseServerClient();
+  const { data } = await db
+    .from("execution_plans")
+    .select("programme")
+    .match({ project_id: id, company_id: s.company.id, revision })
+    .single();
+  return schema.parse(data?.programme);
+}
+export async function historyPoints(id: string, start: string, end: string) {
+  if (
+    !z.iso.date().safeParse(start).success ||
+    !z.iso.date().safeParse(end).success ||
+    start > end
+  )
+    return [];
   const s = await requireSession();
   if (s.mode !== "live" || !can(s.grants, "projects.view", id)) return [];
   const db = await createSupabaseServerClient(),
@@ -110,6 +133,8 @@ export async function historyPoints(id: string) {
       .from("execution_snapshots")
       .select("day,revision,official")
       .match(key)
+      .gte("day", start)
+      .lte("day", end)
       .order("day", { ascending: false })
       .limit(90),
     allOptions((a, b) =>
