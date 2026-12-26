@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en-IN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>Mobile site report · RajBuild OS</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        font: 16px/1.5 system-ui;
+        color: #0f1f3d;
+        background: #f4f5f7;
+        margin: 0;
+      }
+      main {
+        max-width: 660px;
+        margin: auto;
+        padding: 16px;
+      }
+      header,
+      section,
+      form {
+        background: white;
+        border: 1px solid #dde2eb;
+        border-radius: 14px;
+        padding: 18px;
+        margin: 14px 0;
+      }
+      header {
+        background: #0f1f3d;
+        color: white;
+      }
+      header a {
+        color: #f1c885;
+      }
+      h1 {
+        margin: 4px 0;
+        font-size: 23px;
+      }
+      h2 {
+        font-size: 18px;
+        margin: 0 0 8px;
+      }
+      input,
+      select,
+      textarea,
+      button {
+        width: 100%;
+        min-width: 0;
+        min-height: 46px;
+        font: inherit;
+        border: 1px solid #c4cede;
+        border-radius: 8px;
+        background: white;
+        color: inherit;
+        margin: 5px 0 12px;
+        padding: 10px;
+      }
+      label {
+        font-size: 14px;
+        font-weight: 600;
+        min-width: 0;
+      }
+      input,
+      textarea,
+      select {
+        display: block;
+        font-size: 16px;
+        font-weight: 400;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0 12px;
+      }
+      button {
+        font-weight: 650;
+        cursor: pointer;
+        background: #0f1f3d;
+        color: white;
+      }
+      button:disabled {
+        opacity: 0.6;
+      }
+      p,
+      li {
+        font-size: 14px;
+        margin: 5px 0 12px;
+        overflow-wrap: anywhere;
+      }
+      .secondary {
+        background: white;
+        color: #0f1f3d;
+      }
+      #notice {
+        color: #ad3e23;
+        font-weight: 600;
+      }
+      @media (max-width: 370px) {
+        .grid {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+    </style>
+    <script defer src="./entry.js"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <a href="/dprs">← Site progress</a>
+        <h1>Mobile site report</h1>
+        <div id="network" role="status">Checking access…</div>
+      </header>
+      <p id="notice" role="alert"></p>
+      <section id="setup" hidden>
+        <h2>Enable this device</h2>
+        <p>
+          Use a private device. Project codes and unsent reports will stay in
+          this browser, including after sign-out. Anyone using the device may
+          see them offline. Clear the device after syncing.
+        </p>
+        <button id="enable">Enable offline reporting</button>
+      </section>
+      <section id="pending" hidden>
+        <h2 id="count">Pending reports</h2>
+        <p id="state" role="status"></p>
+        <ul id="list"></ul>
+        <button id="sync" class="secondary">Sync now</button
+        ><button id="forget" class="secondary">Clear offline access</button>
+      </section>
+      <form id="form" hidden>
+        <h2>Daily progress</h2>
+        <label>Project<select name="projectId" required></select></label>
+        <div class="grid">
+          <label
+            >Work date (IST)<input name="reportDate" type="date" required
+          /></label>
+          <label
+            >Weather<select name="weather">
+              <option>CLEAR</option>
+              <option>HUMID</option>
+              <option>LIGHT_RAIN</option>
+              <option>HEAVY_RAIN</option>
+            </select></label
+          >
+          <label
+            >Skilled workers<input
+              type="number"
+              name="skilled"
+              min="0"
+              max="2147483647"
+              required
+          /></label>
+          <label
+            >Unskilled workers<input
+              type="number"
+              name="unskilled"
+              min="0"
+              max="2147483647"
+              required
+          /></label>
+          <label
+            >Concrete (m³)<input
+              type="number"
+              name="concrete"
+              min="0"
+              max="99999999.99"
+              step=".01"
+              required
+          /></label>
+          <label
+            >Steel (MT)<input
+              type="number"
+              name="steel"
+              min="0"
+              max="99999999.99"
+              step=".01"
+              required
+          /></label>
+          <label
+            >Safety incidents<input
+              type="number"
+              name="incidents"
+              min="0"
+              max="2147483647"
+              value="0"
+              required
+          /></label>
+          <label
+            >Site progress (%)<input
+              type="number"
+              name="siteProgress"
+              min="0"
+              max="100"
+              placeholder="Optional"
+          /></label>
+        </div>
+        <label
+          >Milestone summary<textarea
+            rows="4"
+            name="summary"
+            minlength="8"
+            maxlength="500"
+            required
+          ></textarea>
+        </label>
+        <button id="save">Save report & sync</button>
+        <p>
+          Reports queue on this device first. Keep this page open or reopen it
+          when connected to sync. Only uploaded reports are visible to the team.
+        </p>
+      </form>
+    </main>
+  </body>
+</html>

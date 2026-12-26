@@ -156,6 +156,7 @@ export function tracking(
   tasks: Activity[],
   events: Observation[],
   today: string,
+  costWeights?: ReadonlyMap<string, number>,
 ) {
   const cal = workCalendar(b.calendar),
     parents = children(b.tasks),
@@ -200,10 +201,17 @@ export function tracking(
         actual = 0;
       const cutoff = cal.end(isoDay(day));
       for (const t of leaves) {
-        const w = weights.get(t.id)!;
+        const duration = weights.get(t.id)!;
+        const w = costWeights?.get(t.id) ?? duration;
         weight += w;
         planned +=
-          Math.min(w, Math.max(0, cutoff - cal.start(t.start_date) + 1)) * 100;
+          (Math.min(
+            duration,
+            Math.max(0, cutoff - cal.start(t.start_date) + 1),
+          ) /
+            duration) *
+          100 *
+          w;
         actual +=
           w *
           ((day === now ? current.get(t.id)?.progress_pct : undefined) ??
@@ -211,6 +219,8 @@ export function tracking(
       }
       return {
         day,
+        plannedValue: Math.round(planned / 100),
+        earnedValue: day < first || day > now ? null : Math.round(actual / 100),
         planned: Math.round(planned / weight),
         actual: day < first || day > now ? null : Math.round(actual / weight),
       };

@@ -6,6 +6,9 @@ const PUBLIC_PATHS = ["/sign-in", "/onboarding"];
 
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
+  // Static form and offline shell only. Session, projects and uploads require /dprs/sync.
+  if (["/offline-dpr/entry.html", "/offline-dpr/entry.js", "/offline-dpr/worker.js"].includes(pathname)
+      && (req.method === "GET" || req.method === "HEAD")) return NextResponse.next();
   if (PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`))) return NextResponse.next();
 
   const toSignIn = () => {

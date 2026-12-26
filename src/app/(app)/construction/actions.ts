@@ -1,7 +1,7 @@
 "use server";
 
 import { paise } from "@/lib/amount-input";
-import { indiaToday } from "@/lib/schedule";
+import { reportInput, dprRecord } from "@/lib/dpr-input";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireSession } from "@/lib/session";
@@ -152,26 +152,11 @@ export async function decideBudgetRevision(_prev: ActionState, form: FormData): 
 export async function logDpr(_prev: ActionState, form: FormData): Promise<ActionState> {
   const s = await requireSession();
   if (s.mode === "demo") return { error: "Demo mode is read-only." };
-  const parsed = z.object({
-    projectId: uuid, reportDate: z.iso.date().refine(d => d <= indiaToday(), "Report dates cannot be in the future."),
-    siteProgress: z.union([z.literal("").transform(() => null),z.coerce.number().int().min(0).max(100)]).optional(),
-    weather: z.enum(["CLEAR","HUMID","LIGHT_RAIN","HEAVY_RAIN"]),
-    skilled: z.coerce.number().int().min(0), unskilled: z.coerce.number().int().min(0),
-    concrete: z.coerce.number().min(0), steel: z.coerce.number().min(0),
-    incidents: z.coerce.number().int().min(0),
-    summary: z.string().trim().min(8).max(500),
-  }).safeParse(Object.fromEntries(form));
+  const parsed = reportInput.safeParse(Object.fromEntries(form));
   if (!parsed.success) return { error: parsed.error.issues[0].message };
   if (!can(s.grants, "sitereports.submit", parsed.data.projectId)) return { error: "You cannot submit DPRs for this project." };
   const supabase = await createSupabaseServerClient();
-  const { error } = await supabase.from("site_dprs").insert({
-    company_id: s.company.id, project_id: parsed.data.projectId, report_date: parsed.data.reportDate,
-    site_progress_pct: parsed.data.siteProgress ?? null,
-    weather: parsed.data.weather, skilled_labour_count: parsed.data.skilled,
-    unskilled_labour_count: parsed.data.unskilled, concrete_poured_cum: parsed.data.concrete,
-    steel_consumed_mt: parsed.data.steel, safety_incident_count: parsed.data.incidents,
-    milestone_summary: parsed.data.summary, logged_by_user_id: s.user.id,
-  });
+  const { error } = await supabase.from("site_dprs").insert(dprRecord(parsed.data, s.company.id, s.user.id));
   if (error) return { error: "The DPR could not be saved." };
   revalidatePath("/dprs");
   revalidatePath(`/projects/${parsed.data.projectId}`);

@@ -13,7 +13,8 @@ import { DprForm } from "../construction/ConstructionForms";
 
 export default async function DprsPage({searchParams}:{searchParams:Promise<PageQuery>}) {
   const s = await requireSession();
-  const header = <PageHeader title="Site progress" subtitle="Daily progress reports for labour, concrete, steel and safety." />;
+  const header = <PageHeader title="Site progress" subtitle="Daily progress reports for labour, concrete, steel and safety."
+    action={s.mode === "live" ? <a className="rounded-md bg-navy-900 px-4 py-2 text-sm font-semibold text-white" href="/offline-dpr/entry.html">Mobile & offline DPR →</a> : undefined} />;
   if (s.mode==="demo") return <>{header}<DemoNotice>Site reports require a live workspace.</DemoNotice></>;
   const projects = (await listProjects(s)).filter(p => can(s.grants,"sitereports.submit",p.id));
   if (!projects.length) return <>{header}<Panel><EmptyState title="No sites available">Ask a manager for site reporting access.</EmptyState></Panel></>;

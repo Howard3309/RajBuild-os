@@ -982,3 +982,186 @@ describe("field execution and resource planning",()=>{
   }finally{await db.exec("rollback");}
  });
 });
+
+describe("forecast and automation controls", () => {
+  const insert = async (sql: string, args: unknown[]) =>
+    (await rows<{ id: string }>(sql + " returning id", args))[0].id;
+  it("locks a plan once per baseline and keeps it private", async () => {
+    await db.exec("begin");
+    try {
+      await as(ids.ownerA);
+      const p = await insert(
+        "insert into projects(company_id,code,name,contract_value_paise) values($1,'EV01','Forecast',450000)",
+        [companyA],
+      );
+      const key = [companyA, p];
+      await db.query(
+        "insert into project_tasks(company_id,project_id,title,owner_user_id,start_date,end_date,created_by) values($1,$2,'Slab',auth.uid(),current_date,current_date+10,auth.uid())",
+        key,
+      );
+      await db.query("select freeze_schedule($1,$2,'Approved')", key);
+      const lock = "select lock_forecast($1,$2,1)";
+      await db.query(lock, key);
+      expect(
+        (
+          await rows(
+            "select sum((h->>'amount')::int)::int as total from forecast_plans f,jsonb_array_elements(f.heads) h where project_id=$1",
+            [p],
+          )
+        )[0].total,
+      ).toBe(450000);
+      expect(await failsInTransaction(lock, key)).toMatch(/duplicate/i);
+      expect(await failsInTransaction("delete from forecast_plans")).toMatch(
+        /denied/,
+      );
+      await as(ids.ownerB);
+      expect(await rows("select * from forecast_plans")).toHaveLength(0);
+      expect(await failsInTransaction(lock, key)).toMatch(/unavailable/);
+      expect(await rows("select forecast_costs($1,$2) as costs", key)).toEqual([
+        { costs: [] },
+      ]);
+    } finally {
+      await db.exec("rollback");
+    }
+  });
+  it("links only the right project, line unit and vendor, and prevents double use", async () => {
+    await db.exec("begin");
+    try {
+      await admin();
+      const p = await insert(
+        "insert into projects(company_id,code,name,contract_value_paise) values($1,'MATCH','Matching',1000000)",
+        [companyA],
+      );
+      const key = [companyA, p];
+      const vendor = await insert(
+        "insert into vendors(company_id,name,trade_category,gstin,state_code,state_name,contractor_type,default_tds_section) values($1,'Match Steel','Steel','27AABCK1236F1Z1','27','Maharashtra','COMPANY_FIRM','NONE')",
+        [companyA],
+      );
+      const other = await insert(
+        "insert into vendors(company_id,name,trade_category,gstin,state_code,state_name,contractor_type,default_tds_section) values($1,'Other Steel','Steel','27AABCK1237F1Z1','27','Maharashtra','COMPANY_FIRM','NONE')",
+        [companyA],
+      );
+      const req = await insert(
+        "insert into purchase_requests(company_id,project_id,title,requested_by) values($1,$2,'Steel',$3)",
+        [...key, ids.ownerA],
+      );
+      const po = await insert(
+        "insert into purchase_orders(company_id,project_id,request_id,vendor_id,po_number,amount_paise) values($1,$2,$3,$4,'PO-01',100)",
+        [...key, req, vendor],
+      );
+      const line = (unit: string) =>
+        insert(
+          "insert into purchase_request_items(company_id,request_id,description,quantity,unit,estimated_unit_paise) values($1,$2,'Steel',10,$3,10)",
+          [companyA, req, unit],
+        );
+      const ok = await line("kg"),
+        wrong = await line("ton");
+      const item = await insert(
+        "insert into inventory_items(company_id,project_id,sku,name,unit) values($1,$2,'MS','Steel','kg')",
+        key,
+      );
+      const receipt = await insert(
+        "insert into stock_movements(company_id,project_id,item_id,actor_id,movement_type,quantity) values($1,$2,$3,$4,'RECEIPT',10)",
+        [...key, item, ids.ownerA],
+      );
+      const bill = (v: string) =>
+        insert(
+          `insert into payment_requests(company_id,project_id,cost_head_id,vendor_id,bill_number,work_description,taxable_paise,gst_rate_percent,supply_type,cgst_paise,sgst_paise,total_gst_paise,gross_invoice_paise,tds_section,tds_rate_percent,tds_paise,retention_percent,retention_paise,net_payable_paise,submitted_by_user_id,status)
+ values($1,$2,(select id from boq_cost_heads where project_id=$2 limit 1),$3,'Test','Test',100,18,'INTRA_STATE',9,9,18,118,'NONE',0,0,5,5,113,$4,'APPROVED')`,
+          [...key, v, ids.ownerA],
+        );
+      const b = await bill(vendor),
+        bad = await bill(other);
+      await as(ids.ownerA);
+      const link =
+        "insert into order_evidence(company_id,project_id,order_id,receipt_id,line_id) values($1,$2,$3,$4,$5)";
+      const linkBill =
+        "insert into order_evidence(company_id,project_id,order_id,bill_id) values($1,$2,$3,$4)";
+      expect(
+        await failsInTransaction(link, [...key, po, receipt, wrong]),
+      ).toMatch(/unit/);
+      expect(await failsInTransaction(linkBill, [...key, po, bad])).toMatch(
+        /vendor/,
+      );
+      await db.query(link, [...key, po, receipt, ok]);
+      await db.query(linkBill, [...key, po, b]);
+      expect(await failsInTransaction(linkBill, [...key, po, b])).toMatch(
+        /duplicate/,
+      );
+      expect(await failsInTransaction(link, [...key, po, receipt, ok])).toMatch(
+        /duplicate/,
+      );
+      expect(
+        await rows("select forecast_costs($1,$2)->0->>'cost' as amount", key),
+      ).toEqual([{ amount: "200" }]);
+      await as(ids.ownerB);
+      expect(await rows("select * from order_evidence")).toHaveLength(0);
+      expect(
+        await failsInTransaction(link, [...key, po, receipt, ok]),
+      ).toBeTruthy();
+    } finally {
+      await db.exec("rollback");
+    }
+  });
+  it("produces idempotent daily and weekly summaries, escalating overdue work to the owner", async () => {
+    await db.exec("begin");
+    try {
+      await admin();
+      const p = await insert(
+        "insert into projects(company_id,code,name,status,created_at) values($1,'AUTO','Automation','active',now()-interval '30 days')",
+        [companyA],
+      );
+      await as(ids.ownerA);
+      await db.query(
+        "insert into project_tasks(company_id,project_id,title,owner_user_id,start_date,end_date,created_by) values($1,$2,'Finishing',auth.uid(),current_date-10,current_date-3,auth.uid())",
+        [companyA, p],
+      );
+      const run =
+        "select generate_project_briefs(current_date+(7-extract(isodow from current_date)::int))";
+      expect(await failsInTransaction(run)).toMatch(/permission denied/);
+      await admin();
+      await db.exec(run);
+      await db.exec(run);
+      await as(ids.ownerA);
+      expect(
+        await rows(
+          "select days,escalated from project_briefs where project_id=$1 order by days",
+          [p],
+        ),
+      ).toEqual([
+        { days: 1, escalated: true },
+        { days: 7, escalated: true },
+      ]);
+      expect(
+        await rows(
+          "select title from notifications where link=$1 order by title",
+          ["/projects/" + p + "/forecast"],
+        ),
+      ).toEqual([
+        { title: "AUTO · Escalated schedule risk" },
+        { title: "AUTO · Weekly summary" },
+      ]);
+      await as(ids.ownerB);
+      expect(
+        await rows("select * from project_briefs where project_id=$1", [p]),
+      ).toHaveLength(0);
+    } finally {
+      await db.exec("rollback");
+    }
+  });
+  it("deduplicates offline reports and denies cross-company uploads", async () => {
+    await db.exec("begin");
+    try {
+      await as(ids.ownerA);
+      const sql =
+        "insert into site_dprs(company_id,project_id,logged_by_user_id,offline_id,report_date,weather,skilled_labour_count,unskilled_labour_count,concrete_poured_cum,steel_consumed_mt,milestone_summary) values($1,$2,auth.uid(),$3,current_date,'CLEAR',4,2,5,1,'Offline update')";
+      const args = [companyA, projA1, ids.newbie];
+      await db.query(sql, args);
+      expect(await failsInTransaction(sql, args)).toMatch(/duplicate/);
+      await as(ids.ownerB);
+      expect(await failsInTransaction(sql, args)).toMatch(/row-level/);
+    } finally {
+      await db.exec("rollback");
+    }
+  });
+});
