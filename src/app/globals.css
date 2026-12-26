@@ -35,3 +35,14 @@ body {
 
 :focus-visible { outline: 2px solid var(--color-navy-700); outline-offset: 2px; border-radius: 4px; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+.site-work label { display: block; font-weight: 600; max-width: 100%; }
+.site-work :is(select, textarea, input:not([type=hidden],[type=checkbox])) {
+ display:block; padding:.46rem .65rem; margin-top:.3rem; border-radius:.38rem;
+ border:1px solid #cbd1db; background:white; max-width:min(100%,24rem); min-height:2.45rem;
+ font-weight:400; color:var(--color-ink); font-size:.875rem;
+}
+.site-work :is(button,select,summary) {cursor:pointer}
+.site-work input[type=checkbox]{accent-color:var(--color-navy-900)}
+.site-work button:disabled{cursor:wait}
+.site-work progress {accent-color:var(--color-ok)}

@@ -52,7 +52,7 @@ export function PaymentDecisionForm({id}:{id:string}) {
 
 export function MarkPaidForm({id}:{id:string}) {
   const [state,action,pending]=useActionState<ActionState,FormData>(markPaymentPaid,undefined);
-  return <form action={action} className="flex items-center gap-2"><input type="hidden" name="id" value={id}/><input name="utr" required placeholder="UTR / NEFT / RTGS" className={`${input} max-w-56`}/><button disabled={pending} className="rounded bg-navy-900 px-3 py-1.5 text-xs font-semibold text-white">{pending?"Saving":"Mark paid"}</button><Result state={state}/></form>;
+  return <form action={action} className="flex items-center gap-2"><input type="hidden" name="id" value={id}/><input name="amount" type="number" step="0.01" min="0.01" aria-label="Transferred rupees" placeholder="Transferred ₹" className={input} required/><input name="utr" required placeholder="UTR / NEFT / RTGS" className={`${input} max-w-56`}/><button disabled={pending} className="rounded bg-navy-900 px-3 py-1.5 text-xs font-semibold text-white">{pending?"Saving":"Mark paid"}</button><Result state={state}/></form>;
 }
 
 export function BudgetRevisionForm({projects,heads}:{projects:{id:string;code:string;name:string}[];heads:{id:string;project_id:string;cost_code:string;title:string}[]}) {

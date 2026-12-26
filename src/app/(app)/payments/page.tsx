@@ -20,7 +20,7 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
     db.from("companies").select("state_code").eq("id", companyId).single(),
     projectOptions(db, companyId),
     registerPage(query.page, (start, end) => db.from("payment_requests")
-      .select("id,bill_number,invoice_date,vendor_id,work_description,taxable_paise,total_gst_paise,tds_paise,retention_paise,net_payable_paise,status,project_id", { count: "exact" })
+      .select("id,bill_number,invoice_date,vendor_id,work_description,taxable_paise,total_gst_paise,tds_paise,retention_paise,net_payable_paise,status,project_id,utr_reference,transferred_paise", { count: "exact" })
       .eq("company_id", companyId).order("submitted_at", { ascending: false }).order("id", { ascending: false })
       .range(start, end)),
     allOptions((start, end) => db.from("vendors")
@@ -62,7 +62,7 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
                 <td className="px-3 py-3">{formatPaymentINR(p.tds_paise)}</td>
                 <td className="px-3 py-3">{formatPaymentINR(p.retention_paise)}</td>
                 <td className="px-3 py-3 font-semibold">{formatPaymentINR(p.net_payable_paise)}</td>
-                <td className="px-3 py-3"><Pill kind={p.status==="PAID"?"ok":p.status==="REJECTED"?"crit":p.status==="APPROVED"?"ok":"warn"}>{p.status.replace("_"," ")}</Pill></td>
+                <td className="px-3 py-3"><Pill kind={p.status==="PAID"?"ok":p.status==="REJECTED"?"crit":p.status==="APPROVED"?"ok":"warn"}>{p.status.replace("_"," ")}</Pill>{p.status==="PAID" && <p>{p.utr_reference} · {p.transferred_paise===p.net_payable_paise?"Matched":"Review transfer"}</p>}</td>
                 <td className="px-5 py-3">
                   {p.status==="PENDING_APPROVAL" && can(s.grants,"payments.approve",p.project_id) && <PaymentDecisionForm id={p.id} />}
                   {p.status==="APPROVED" && can(s.grants,"payments.approve",p.project_id) && <MarkPaidForm id={p.id} />}

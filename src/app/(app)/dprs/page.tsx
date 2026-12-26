@@ -1,3 +1,4 @@
+import {MissingReports} from "@/components/MissingReports";
 import Link from "next/link";
 import { requireSession } from "@/lib/session";
 import { can } from "@/lib/permissions";
@@ -30,6 +31,7 @@ export default async function DprsPage({searchParams}:{searchParams:Promise<Page
   const names = new Map(projects.map(p => [p.id,p.name]));
   return <>
     {header}
+    <MissingReports company={s.company.id} project={selected?.id}/>
     <form className="mb-5 flex flex-wrap items-center gap-3 text-sm" action="/dprs">
       <label htmlFor="site" className="font-semibold">Site</label>
       <select id="site" name="project" defaultValue={selected?.id ?? ""} className="max-w-full rounded-md border border-line bg-white p-2">
@@ -40,6 +42,7 @@ export default async function DprsPage({searchParams}:{searchParams:Promise<Page
       {selected ? <Link href={`/projects/${selected.id}#schedule`} className="font-semibold underline">Milestone Gantt</Link>
         : <span className="text-ink-soft">Choose a site to see its progress charts.</span>}
     </form>
+    {selected && <Link className="mb-4 block font-semibold underline" href={`/projects/${selected.id}/site?tab=daily`}>Generated daily report · PDF & Excel</Link>}
     {selected && <SiteActivity showLink={false} companyId={s.company.id} projectId={selected.id} official={selected.progressPct} />}
     <Panel className="mb-6">
       <h2 className="border-b border-line px-5 py-3 font-semibold">Log daily progress report</h2>

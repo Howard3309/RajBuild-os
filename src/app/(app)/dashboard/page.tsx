@@ -1,3 +1,5 @@
+import {MissingReports} from "@/components/MissingReports";
+import {ScheduleHealth} from "./ScheduleHealth";
 import { Gantt } from "@/components/Gantt";
 import { indiaToday } from "@/lib/schedule";
 import { FinancialPanel } from "./FinancialPanel";
@@ -70,6 +72,8 @@ export default async function DashboardPage() {
               <dd className={`mt-2 text-3xl font-bold tracking-tight ${attention ? "text-warn" : "text-ink"}`}>{value}</dd>
             </div>)}
           </dl>
+          <MissingReports company={s.company.id}/>
+          <ScheduleHealth company={s.company.id} projects={portfolio} today={today}/>
           <Gantt title="Project schedule" today={today} rows={portfolio.map(p => ({
             id: p.id, name: p.name, status: p.status, progress: p.progressPct,
             start: p.startDate, end: p.targetEndDate, href: `/projects/${p.id}#schedule`,

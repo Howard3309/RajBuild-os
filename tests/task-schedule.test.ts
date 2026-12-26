@@ -16,6 +16,8 @@ describe("schedule proposals", () => {
     const result = calculateScheduleProposal(tasks, dependencies, "a", "2027-01-14");
     expect(result).toEqual({
       ok: true,
+      finishBefore: "2027-02-09",
+      finishAfter: "2027-02-13",
       changes: [
         { task_id: "a", old_start: "2027-01-01", old_end: "2027-01-10", new_start: "2027-01-01", new_end: "2027-01-14" },
         { task_id: "b", old_start: "2027-01-11", old_end: "2027-01-30", new_start: "2027-01-15", new_end: "2027-02-03" },
@@ -31,6 +33,8 @@ describe("schedule proposals", () => {
     ], [dependencies[0]], "a", "2027-01-14");
     expect(result).toEqual({
       ok: true,
+      finishBefore: "2027-02-08",
+      finishAfter: "2027-02-08",
       changes: [{ task_id: "a", old_start: "2027-01-01", old_end: "2027-01-10", new_start: "2027-01-01", new_end: "2027-01-14" }],
     });
   });
@@ -65,8 +69,45 @@ describe("subtasks and compression", () => {
   });
   it("compresses later tasks in proportion to hold the finish", () => {
     const result = calculateScheduleProposal(tasks, dependencies, "a", "2027-01-14", "compress");
-    expect(result.ok && result.changes.map((c) => [c.new_start, c.new_end])).toEqual([
-      ["2027-01-01", "2027-01-14"], ["2027-01-15", "2027-01-31"], ["2027-02-01", "2027-02-09"],
-    ]);
+    expect(result).toMatchObject({
+      ok: true,
+      finishBefore: "2027-02-09",
+      finishAfter: "2027-02-09",
+      changes: [
+        { new_start: "2027-01-01", new_end: "2027-01-14" },
+        { new_start: "2027-01-15", new_end: "2027-01-31" },
+        { new_start: "2027-02-01", new_end: "2027-02-09" },
+      ],
+    });
+  });
+
+  it("uses unrelated project work as available float instead of compressing the chain", () => {
+    const result = calculateScheduleProposal([
+      ...tasks,
+      { id: "unrelated", start_date: "2027-01-01", end_date: "2027-12-31" },
+    ], dependencies, "a", "2027-01-14", "compress");
+    expect(result).toMatchObject({
+      ok: true,
+      finishBefore: "2027-12-31",
+      finishAfter: "2027-12-31",
+      changes: [
+        { task_id: "a", new_end: "2027-01-14" },
+        { task_id: "b", new_start: "2027-01-15", new_end: "2027-02-03" },
+        { task_id: "c", new_start: "2027-02-04", new_end: "2027-02-13" },
+      ],
+    });
+  });
+
+  it("rejects proposals that would overlap a dependent task already in progress or complete", () => {
+    for (const status of ["in_progress", "completed"]) {
+      const result = calculateScheduleProposal([
+        tasks[0],
+        { ...tasks[1], status },
+      ], [dependencies[0]], "a", "2027-01-14", "compress");
+      expect(result).toMatchObject({
+        ok: false,
+        error: "The delay conflicts with a dependent task that has already started or is complete.",
+      });
+    }
   });
 });

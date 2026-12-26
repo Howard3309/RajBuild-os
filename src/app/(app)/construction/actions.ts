@@ -1,5 +1,6 @@
 "use server";
 
+import { paise } from "@/lib/amount-input";
 import { indiaToday } from "@/lib/schedule";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
@@ -100,11 +101,11 @@ export async function decidePayment(_prev: ActionState, form: FormData): Promise
 export async function markPaymentPaid(_prev: ActionState, form: FormData): Promise<ActionState> {
   const s = await requireSession();
   if (s.mode === "demo") return { error: "Demo mode is read-only." };
-  const parsed = z.object({ id: uuid, utr: z.string().trim().regex(/^[A-Za-z0-9-]{6,80}$/,"Enter a valid UTR/NEFT/RTGS reference.") }).safeParse(Object.fromEntries(form));
+  const parsed = z.object({ id: uuid, amount: paise, utr: z.string().trim().regex(/^[A-Za-z0-9-]{6,80}$/,"Enter a valid UTR/NEFT/RTGS reference.") }).safeParse(Object.fromEntries(form));
   if (!parsed.success) return { error: parsed.error.issues[0].message };
   const supabase = await createSupabaseServerClient();
-  const { error } = await supabase.rpc("mark_payment_paid", { p_payment_id: parsed.data.id, p_utr: parsed.data.utr });
-  if (error) return { error: "The payment could not be marked paid." };
+  const { error } = await supabase.rpc("mark_payment_paid", { p_payment_id: parsed.data.id, p_utr: parsed.data.utr, p_amount_paise: parsed.data.amount });
+  if (error) return { error: error.code === "23505" ? "This bank reference was already recorded for this company." : error.message.includes("differs from invoice") ? "Transfer amount must match the invoice net." : "The payment could not be marked paid." };
   revalidatePath("/dashboard");
   revalidatePath("/payments");
   return { ok: true, message: "Payment disbursement recorded." };
